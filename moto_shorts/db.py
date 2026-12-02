@@ -69,8 +69,10 @@ class DB:
         wanted = {
             "clips": {"instagram_path": "TEXT", "captions_note": "TEXT", "origin": "TEXT DEFAULT 'auto'",
                       "loop": "INTEGER DEFAULT 1", "handoff_path": "TEXT",
-                      "loop_split": "REAL"},
-            "sources": {"bike_check": "TEXT", "usable": "INTEGER DEFAULT 1", "origin": "TEXT DEFAULT 'auto'"},
+                      "loop_split": "REAL", "cuts": "TEXT", "look": "TEXT", "look_auto": "TEXT",
+                      "base_path": "TEXT", "preview_path": "TEXT", "base_preview_path": "TEXT"},
+            "sources": {"bike_check": "TEXT", "usable": "INTEGER DEFAULT 1", "origin": "TEXT DEFAULT 'auto'",
+                        "lat": "REAL", "lon": "REAL", "gps_checked": "INTEGER DEFAULT 0"},
         }
         for table, cols in wanted.items():
             have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}

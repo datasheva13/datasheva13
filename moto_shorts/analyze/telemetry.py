@@ -24,6 +24,8 @@ class Telemetry:
     speed_kmh: np.ndarray      # per second
     altitude_m: np.ndarray     # per second
     climb: np.ndarray          # m/s vertical (positive = climbing)
+    lat: float | None = None   # where the ride was (median start position)
+    lon: float | None = None
 
     @property
     def empty(self) -> bool:
@@ -83,7 +85,18 @@ def read_telemetry(src: str | Path) -> Telemetry:
     alt = np.array([np.median(b[:, 2]) for b in blocks])
     alt_s = np.convolve(alt, np.ones(5) / 5, mode="same") if len(alt) >= 5 else alt
     climb = np.gradient(alt_s) if len(alt_s) > 1 else np.zeros_like(alt_s)
-    return Telemetry(speed, alt, climb)
+    pos = np.concatenate([b[:, :2] for b in blocks[:30]])
+    pos = pos[(np.abs(pos[:, 0]) > 0.01) & (np.abs(pos[:, 1]) > 0.01)]       # drop "no fix" zeros
+    lat, lon = (float(np.median(pos[:, 0])), float(np.median(pos[:, 1]))) if len(pos) else (None, None)
+    return Telemetry(speed, alt, climb, lat, lon)
+
+
+def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = np.radians(lat1), np.radians(lat2)
+    dp, dl = p2 - p1, np.radians(lon2 - lon1)
+    a = np.sin(dp / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(dl / 2) ** 2
+    return float(2 * r * np.arcsin(np.sqrt(a)))
 
 
 def telemetry_score(t: Telemetry, n_sec: int) -> np.ndarray:

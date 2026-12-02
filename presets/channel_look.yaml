@@ -20,6 +20,7 @@ greens_desat: 0.12                   # tame neon GoPro greens (0..1)
 
 grain: 6                             # 0 = off; 4-8 is "barely there" at 4K
 vignette: 0.32                       # 0 = off; 0.3-0.4 subtle
+bike_clarity: 0.6                    # lift + crisp detail where the bike is (bottom of frame); 0 = off
 lut: null                            # optional path to a .cube LUT applied after the curve
 lut_mix: 1.0
 

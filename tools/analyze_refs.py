@@ -37,6 +37,9 @@ MAIN_REFERENCES = [
 INFLUENCE_REFERENCES = [
     "https://www.youtube.com/@ScramblerPOV/videos",
 ]
+# The "Vibrant" look: put your vibrant reference link(s) here (URL@START_SECONDS).
+VIBRANT_REFERENCES: list[str] = [
+]
 MAIN_WEIGHT = 0.75          # share of the final look from MAIN_REFERENCES
 INFLUENCE_WEIGHT = 0.25     # share from INFLUENCE_REFERENCES (all sampled videos together)
 SECONDS = 40
@@ -180,7 +183,16 @@ def main(args: list[str]) -> None:
     g = to_grade(avg, base)
     out = ROOT / "presets" / "reference_look.yaml"
     g.save(out)
-    print(f"\nWrote {out}")
+    print(f"\nWrote {out}  (the Moody look)")
+    if not args and VIBRANT_REFERENCES:
+        print("Vibrant look:")
+        vib = measure_group(VIBRANT_REFERENCES, work, [])
+        if vib:
+            v = to_grade(_mean(vib), base)
+            v.name = "vibrant"
+            v.saturation = min(v.saturation, 1.12)          # lively but never neon
+            v.save(ROOT / "presets" / "looks" / "vibrant.yaml")
+            print("Wrote presets/looks/vibrant.yaml  (the Vibrant look)")
     print(f"Average shot length in references: {np.mean(shots):.1f}s "
           f"(use it for longform.segment_min_seconds if you want similar pacing)")
     print("To use it: set  style.preset: presets/reference_look.yaml  in config.yaml,")

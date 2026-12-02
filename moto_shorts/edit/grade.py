@@ -33,6 +33,7 @@ class Grade:
     normalize_white_balance: bool = True
     target_luma: float = 0.43
     max_exposure_ev: float = 0.6
+    bike_clarity: float = 0.6        # lift + crisp detail in the bottom of the frame (chin-mount bike view)
     name: str = "channel_look"
 
     @classmethod
@@ -43,6 +44,18 @@ class Grade:
 
     def save(self, path: str | Path) -> None:
         Path(path).write_text(yaml.safe_dump(self.__dict__, sort_keys=False), encoding="utf-8")
+
+    def blend(self, other: "Grade", t: float) -> "Grade":
+        """Mix two looks (t=0 -> self, t=1 -> other)."""
+        t = max(0.0, min(t, 1.0))
+        g = Grade(**self.__dict__)
+        for k, v in self.__dict__.items():
+            o = getattr(other, k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and isinstance(o, (int, float)):
+                setattr(g, k, v + (o - v) * t)
+            elif isinstance(v, list) and isinstance(o, list) and len(v) == len(o):
+                setattr(g, k, [_mix(a, b, t) for a, b in zip(v, o)])
+        return g
 
     def with_strength(self, s: float) -> "Grade":
         g = Grade(**self.__dict__)
@@ -84,6 +97,12 @@ def measure_normalization(frames_rgb: list[np.ndarray], grade: Grade) -> ClipNor
             ev = math.log2(grade.target_luma / mean_luma) * 0.6
             norm.exposure_ev = float(np.clip(ev, -grade.max_exposure_ev, grade.max_exposure_ev))
     return norm
+
+
+def _mix(a, b, t):
+    if isinstance(a, list):
+        return [_mix(x, y, t) for x, y in zip(a, b)]
+    return a + (b - a) * t
 
 
 def _lerp(a: float, b: float, t: float) -> float:
@@ -142,7 +161,31 @@ def filter_chain(grade: Grade, norm: ClipNormalization | None = None, width: int
     if grade.vignette > 0 and s > 0:
         angle = _lerp(0.05, math.pi / 3, grade.vignette * s)
         f.append(f"vignette=angle={angle:.4f}:mode=forward")
-    return ",".join(f)
+    chain = ",".join(f)
+    # 8. motorcycle clarity: the chin-mount view puts bars/dash/tank in the bottom of the frame
+    if grade.bike_clarity > 0:
+        chain += "," + clarity_segment(grade.bike_clarity)
+    return chain
+
+
+_label_counter = [0]
+
+
+def clarity_segment(amount: float) -> str:
+    """Soft gradient mask over the bottom ~45% of the frame (full effect in the bottom 15%):
+    slight shadow lift, a touch of contrast and gentle sharpening, so the bike reads clearly
+    without looking processed. Returned as a graph segment that continues like a normal chain
+    (labels are unique so it can appear several times in one graph)."""
+    _label_counter[0] += 1
+    n = _label_counter[0]
+    a = max(0.0, min(amount, 1.0))
+    e = "clip((Y/H-0.55)/0.3\\,0\\,1)"
+    return (f"format=yuv420p10le,split=3[cl{n}a][cl{n}b][cl{n}c];"
+            f"[cl{n}b]eq=gamma={1 + 0.22 * a:.3f}:contrast={1 + 0.05 * a:.3f},"
+            f"unsharp=5:5:{0.7 * a:.2f}:5:5:0[cl{n}adj];"
+            f"[cl{n}c]scale=64:36,format=yuv444p,geq=lum='255*{e}':cb='255*{e}':cr='255*{e}',"
+            f"format=yuv420p10le[cl{n}m0];[cl{n}m0][cl{n}a]scale2ref[cl{n}m][cl{n}a2];"
+            f"[cl{n}a2][cl{n}adj][cl{n}m]maskedmerge")
 
 
 def write_cube_lut(grade: Grade, path: str | Path, size: int = 33) -> Path:

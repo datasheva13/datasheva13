@@ -9,9 +9,11 @@ Turns raw GoPro off-road POV footage into cinematic, raw-sound shorts, every day
 4. Finds the best moments by exhaust sound, color, scenery and GPS, and alternates between rides. One video can give many shorts.
 5. Makes **2 shorts a day** as seamless loops, attention first: each moment is chosen so its best part (the strongest exhaust + view) opens the short. The rest follows, then a soft blend jumps back to the start at the point where sound and picture match best, so the replay joins up. Every platform gets the 9:16 blurred-background layout and a natural cinematic grade.
 6. Claude writes **5 hooks**, a title, a description, 3 hashtags and **5 thumbnail words** for every video, never repeating earlier ones.
-7. Builds a long 16:9 YouTube video once enough good footage has piled up.
+7. Picks a color look per video automatically (you can change it): **Moody, Vibrant, Natural, Golden, Cold steel**. Every look includes a subtle "bike clarity" pass that lifts and sharpens the bottom of the frame, where the bike is.
 
-**Dashboard:** click a hook to put it on the video (or type your own), click a thumbnail word, trim the start/end, adjust the grade, then **Approve** (moves to POSTED for 7 days, then deleted) or **Reject** (deleted, never suggested again). Use **Upload** for your own edits: a short gets blur + grade + all exports, a long video gets the grade only.
+**Long videos (only when you ask):** press **Build long video** and pick a ride day. Each one tells one ride: footage from a single day and place in the order you rode it, opened by a few seconds of the day's best moment.
+
+**Dashboard:** click a hook to put it on the video (or type your own), click a thumbnail word, preview the 5 looks and drag the strength slider (the picture updates live), use **✂ Cut / edit** to remove any parts (start, end or middle), then **Approve** (moves to POSTED for 7 days, then deleted) or **Reject** (deleted, never suggested again). Use **Upload** for any video: *Short* (blur + grade + all exports), *Long* (grade, 4K 16:9) or *Keep original format* (grade only). Uploads can be cut and re-graded like everything else.
 
 **Exports:** YouTube 4K (2160×3840 shorts / 3840×2160 long), 10-bit HEVC ~100 Mbps · Instagram/TikTok 1080×1920 high bitrate · no watermarks.
 
@@ -66,7 +68,7 @@ Click **Approve**, then post:
 ```
 .venv\Scripts\python tools\analyze_refs.py
 ```
-By default it uses your 3 reference videos as the main look (75%) with 8 sampled **ScramblerPOV** videos as a light influence (25%). You can change the links and weights at the top of `tools\analyze_refs.py`. It measures them (contrast, black level, tint, saturation, shot length) and writes `presets\reference_look.yaml`. To use it, set `style: preset: presets/reference_look.yaml` in `config.yaml`. Compare the result in the dashboard. Every number in the preset is readable and tweakable. The rule: subtle. If it looks "edited", lower it.
+It writes the **Moody** look from your 3 reference videos (75%) with 8 sampled **ScramblerPOV** videos as a light influence (25%). Put a vibrant reference link in `VIBRANT_REFERENCES` at the top of `tools\analyze_refs.py` to build the **Vibrant** look from it too. Links and weights are all at the top of that file. It measures them (contrast, black level, tint, saturation, shot length) and writes `presets\reference_look.yaml`. To use it, set `style: preset: presets/reference_look.yaml` in `config.yaml`. Compare the result in the dashboard. Every number in the preset is readable and tweakable. The rule: subtle. If it looks "edited", lower it.
 
 ## Useful commands
 | Command | What it does |

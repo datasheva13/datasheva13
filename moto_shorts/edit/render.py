@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import ffmpeg as ff
-from .grade import ClipNormalization, Grade, measure_normalization
+from .grade import ClipNormalization, Grade, filter_chain, measure_normalization
 from .reframe import audio_chain, horizontal_segment_chain, rotated_graph, vertical_graph
 
 
@@ -213,3 +213,64 @@ def render_long(segments: list[Segment], out: str | Path, settings: RenderSettin
                    *ff.video_codec_args(settings.encoder, settings.bitrate_master), *ff.COLOR_TAGS,
                    *ff.AUDIO_ARGS, "-movflags", "+faststart", str(out)])
     return Path(out), chapters
+
+
+def keep_ranges(duration: float, cuts: list[list[float]]) -> list[tuple[float, float]]:
+    """Turn 'remove these parts' into 'keep these parts' (merged, sorted, clamped)."""
+    rm = sorted((max(0.0, float(a)), min(duration, float(b))) for a, b in cuts if float(b) - float(a) > 0.05)
+    merged: list[list[float]] = []
+    for a, b in rm:
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    keep, t = [], 0.0
+    for a, b in merged:
+        if a - t > 0.1:
+            keep.append((t, a))
+        t = max(t, b)
+    if duration - t > 0.1:
+        keep.append((t, duration))
+    return keep
+
+
+def apply_cuts(base: str | Path, cuts: list[list[float]], out: str | Path, settings: RenderSettings) -> Path:
+    """Remove the cut ranges from a rendered video (start, end or middle). Kept parts are
+    joined with tiny audio fades so the joins don't click. Re-encoded at master quality."""
+    info = ff.probe(base)
+    keep = keep_ranges(info.duration, cuts)
+    if not keep:
+        raise ValueError("the cuts remove the whole video")
+    parts = []
+    for i, (a, b) in enumerate(keep):
+        fade_out = max(b - a - 0.03, 0)
+        parts.append(f"[0:v]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{i}]")
+        parts.append(f"[0:a]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS,"
+                     f"afade=t=in:d=0.03,afade=t=out:st={fade_out:.3f}:d=0.03[a{i}]")
+    parts.append("".join(f"[v{i}][a{i}]" for i in range(len(keep))) + f"concat=n={len(keep)}:v=1:a=1[vout][aout]")
+    ff.run(["-i", str(base), "-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]",
+            *ff.video_codec_args(settings.encoder, settings.bitrate_master), *ff.COLOR_TAGS, *ff.AUDIO_ARGS,
+            "-movflags", "+faststart", str(out)])
+    return Path(out)
+
+
+def render_preview(src: str | Path, out: str | Path, height: int = 720) -> Path:
+    """Small H.264 copy that every browser can play (4K 10-bit HEVC often can't)."""
+    info = ff.probe(src)
+    vf = f"scale=-2:{height}" if info.landscape else f"scale={height}:-2"
+    ff.run(["-i", str(src), "-vf", f"{vf},format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)])
+    return Path(out)
+
+
+def render_original(src: str | Path, out: str | Path, settings: RenderSettings, grade: Grade,
+                    norm: ClipNormalization | None = None) -> Path:
+    """Colour grade only, same size and shape as the file you uploaded."""
+    info = ff.probe(src)
+    chain = filter_chain(grade, norm, width=info.width)
+    args = ["-i", str(src), "-vf", f"{chain},format=yuv420p10le", "-map", "0:v:0"]
+    if info.has_audio:
+        args += ["-map", "0:a:0", *ff.AUDIO_ARGS]
+    ff.run(args + [*ff.video_codec_args(settings.encoder, settings.bitrate_master), *ff.COLOR_TAGS,
+                   "-movflags", "+faststart", str(out)])
+    return Path(out)

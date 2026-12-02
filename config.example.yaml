@@ -23,8 +23,10 @@ daily:
 
 longform:
   enabled: true
-  min_unused_minutes: 6         # build a long video once this much good footage is waiting
+  auto: false                   # false = only when you press "Build long video" in the dashboard
+  min_unused_minutes: 6         # (only used when auto: true)
   target_minutes: 8
+  teaser_seconds: 4             # catchy opener from the day's best moment, then the ride in order
   segment_min_seconds: 25
   segment_max_seconds: 70
 
@@ -38,7 +40,8 @@ render:
   social_size: [1080, 1920]
 
 style:
-  preset: presets/channel_look.yaml
+  preset: presets/channel_look.yaml   # the "Moody" look (analyze_refs.py writes reference_look.yaml)
+  looks_dir: presets/looks            # Vibrant, Natural, Golden, Cold steel
   push_in: 0.06                 # 6% slow push-in across a short (subtle "camera move")
   blur_sigma: 40                # background blur strength for the 9:16 layout
   background_dim: 0.72          # background brightness (1.0 = same as foreground)

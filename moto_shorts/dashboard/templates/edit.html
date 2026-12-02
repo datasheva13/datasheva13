@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cut editor</title>
+<style>
+  :root { --bg:#0e0f10; --card:#17191b; --line:#26292c; --text:#e9e6e1; --dim:#8d8a85; --accent:#c9a46a; --bad:#d27a6a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; }
+  header { position:sticky; top:0; z-index:10; background:rgba(14,15,16,.96); display:flex; gap:16px; align-items:center; justify-content:space-between; padding:14px 24px; border-bottom:1px solid var(--line); }
+  h1 { font-weight:300; letter-spacing:.3em; font-size:16px; margin:0; }
+  main { max-width:1100px; margin:0 auto; padding:20px 24px 60px; }
+  video { width:100%; max-height:62vh; background:#000; border-radius:10px; display:block; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; margin-top:16px; }
+  button, a.btn { background:#24272a; color:var(--text); border:1px solid #33373b; border-radius:8px; padding:9px 14px; font:inherit; cursor:pointer; text-decoration:none; }
+  button:hover, a.btn:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:#151310; border-color:var(--accent); font-weight:600; }
+  button.danger { color:var(--bad); }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .meta { color:var(--dim); font-size:13px; }
+  .timeline { position:relative; height:34px; background:#0f1112; border:1px solid var(--line); border-radius:8px; margin:14px 0 6px; cursor:pointer; overflow:hidden; }
+  .timeline .cut { position:absolute; top:0; bottom:0; background:rgba(210,122,106,.55); border-left:1px solid var(--bad); border-right:1px solid var(--bad); }
+  .timeline .pending { position:absolute; top:0; bottom:0; background:rgba(201,164,106,.35); }
+  .timeline .head { position:absolute; top:0; bottom:0; width:2px; background:var(--accent); }
+  table { width:100%; border-collapse:collapse; margin-top:8px; }
+  td { padding:6px 4px; border-bottom:1px solid var(--line); }
+  .big { font-size:22px; font-variant-numeric:tabular-nums; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CUT EDITOR</h1>
+  <a class="btn" href="/#clip{{ c.id }}">← Back without saving</a>
+</header>
+<main>
+  <p class="meta"><strong>{{ c.hook or c.title }}</strong> · {{ 'Short' if c.kind == 'short' else 'Long video' }}. You're editing the full render; remove any parts from the start, the end or the middle.</p>
+  <video id="v" src="/media/{{ c.id }}/base_preview" controls playsinline preload="auto"></video>
+  <div class="timeline" id="tl" title="Click to jump"><div class="head" id="head"></div></div>
+  <div class="row" style="justify-content:space-between">
+    <span class="meta">Red = removed. Gold = the part you're marking.</span>
+    <span class="big" id="clock">0:00.0</span>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button onclick="nudge(-1)">−1s</button><button onclick="nudge(-0.1)">−0.1s</button>
+      <button onclick="nudge(0.1)">+0.1s</button><button onclick="nudge(1)">+1s</button>
+      <span style="width:16px"></span>
+      <button class="primary" onclick="markIn()">⟦ Mark cut start</button>
+      <button class="primary" onclick="markOut()">Mark cut end ⟧</button>
+      <button onclick="cutToStart()">Cut everything before here</button>
+      <button onclick="cutToEnd()">Cut everything after here</button>
+    </div>
+    <p class="meta" id="hint">Play or scrub to where the unwanted part begins, press <b>Mark cut start</b>, move to where it ends, press <b>Mark cut end</b>.</p>
+    <table id="list"></table>
+    <div class="row" style="margin-top:14px; justify-content:space-between">
+      <label class="meta"><input type="checkbox" id="skip" checked> Preview with cuts (playback skips removed parts)</label>
+      <span class="meta" id="total"></span>
+    </div>
+  </div>
+
+  <form method="post" action="/clip/{{ c.id }}/cuts" class="row" style="margin-top:16px" onsubmit="normalize(); document.getElementById('cutsField').value = JSON.stringify(cuts)">
+    <input type="hidden" name="cuts" id="cutsField">
+    <button class="primary">Save &amp; apply cuts</button>
+    <button type="button" class="danger" onclick="cuts=[]; render()">Remove all cuts</button>
+    <span class="meta">Applying takes a minute; the dashboard shows progress.</span>
+  </form>
+</main>
+<script>
+let cuts = {{ c.cuts|tojson }};
+let pendingIn = null;
+const v = document.getElementById('v'), tl = document.getElementById('tl');
+const fmt = t => { t = Math.max(0, t); return Math.floor(t / 60) + ':' + (t % 60).toFixed(1).padStart(4, '0'); };
+const known = () => isFinite(v.duration) && v.duration > 0;
+const dur = () => known() ? v.duration : 1;
+
+function normalize() {
+  const end = known() ? v.duration : Infinity;      // never clamp before the video length is known
+  cuts = cuts.map(([a, b]) => [Math.max(0, Math.min(a, b)), Math.min(end, Math.max(a, b))])
+             .filter(([a, b]) => b - a > 0.05).sort((x, y) => x[0] - y[0]);
+  const out = [];
+  for (const c of cuts) {
+    if (out.length && c[0] <= out[out.length - 1][1]) out[out.length - 1][1] = Math.max(out[out.length - 1][1], c[1]);
+    else out.push(c);
+  }
+  cuts = out;
+}
+function render() {
+  normalize();
+  if (!known()) return;                              // draw once the video has loaded
+  tl.querySelectorAll('.cut,.pending').forEach(e => e.remove());
+  for (const [a, b] of cuts) {
+    const d = document.createElement('div'); d.className = 'cut';
+    d.style.left = (a / dur() * 100) + '%'; d.style.width = ((b - a) / dur() * 100) + '%'; tl.appendChild(d);
+  }
+  if (pendingIn !== null) {
+    const d = document.createElement('div'); d.className = 'pending';
+    const a = Math.min(pendingIn, v.currentTime), b = Math.max(pendingIn, v.currentTime);
+    d.style.left = (a / dur() * 100) + '%'; d.style.width = ((b - a) / dur() * 100) + '%'; tl.appendChild(d);
+  }
+  const list = document.getElementById('list'); list.innerHTML = '';
+  cuts.forEach(([a, b], i) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>Cut ${i + 1}</td><td>${fmt(a)} → ${fmt(b)}</td><td class="meta">${(b - a).toFixed(1)} s removed</td>
+      <td style="text-align:right"><button onclick="v.currentTime=${Math.max(a - 2, 0)}; v.play()">Preview</button>
+      <button class="danger" onclick="cuts.splice(${i},1); render()">Delete</button></td>`;
+    list.appendChild(tr);
+  });
+  const removed = cuts.reduce((s, [a, b]) => s + b - a, 0);
+  document.getElementById('total').textContent = `New length: ${fmt(dur() - removed)} (was ${fmt(dur())})`;
+}
+function markIn() { pendingIn = v.currentTime; document.getElementById('hint').textContent = 'Cut starts at ' + fmt(pendingIn) + '. Now move to where it ends and press Mark cut end.'; render(); }
+function markOut() {
+  if (pendingIn === null) { document.getElementById('hint').textContent = 'Press Mark cut start first.'; return; }
+  cuts.push([pendingIn, v.currentTime]); pendingIn = null;
+  document.getElementById('hint').textContent = 'Cut added. Add more, or Save & apply.'; render();
+}
+function cutToStart() { cuts.push([0, v.currentTime]); render(); }
+function cutToEnd() { cuts.push([v.currentTime, dur()]); render(); }
+function nudge(s) { v.pause(); v.currentTime = Math.max(0, Math.min(dur(), v.currentTime + s)); }
+tl.addEventListener('click', e => { const r = tl.getBoundingClientRect(); v.currentTime = (e.clientX - r.left) / r.width * dur(); });
+v.addEventListener('timeupdate', () => {
+  document.getElementById('clock').textContent = fmt(v.currentTime);
+  document.getElementById('head').style.left = (v.currentTime / dur() * 100) + '%';
+  if (document.getElementById('skip').checked && pendingIn === null) {
+    for (const [a, b] of cuts) if (v.currentTime >= a && v.currentTime < b - 0.05) { v.currentTime = b; break; }
+  }
+  if (pendingIn !== null) render();
+});
+v.addEventListener('loadedmetadata', render);
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'i') markIn(); if (e.key === 'o') markOut();
+  if (e.key === ' ') { e.preventDefault(); v.paused ? v.play() : v.pause(); }
+  if (e.key === 'ArrowLeft') nudge(e.shiftKey ? -1 : -0.1); if (e.key === 'ArrowRight') nudge(e.shiftKey ? 1 : 0.1);
+});
+render();
+</script>
+</body>
+</html>

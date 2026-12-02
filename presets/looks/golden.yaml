@@ -1,0 +1,12 @@
+# Golden: warm highlights, soft contrast - evening light, autumn trails.
+name: golden
+base_contrast: 1.06
+base_saturation: 1.12
+curve_master: [[0.0, 0.03], [0.25, 0.22], [0.5, 0.51], [0.75, 0.78], [1.0, 0.95]]
+shadows_rgb: [0.0, 0.0, 0.02]
+midtones_rgb: [0.025, 0.008, -0.02]
+highlights_rgb: [0.05, 0.02, -0.04]
+saturation: 1.0
+greens_desat: 0.12
+grain: 5
+vignette: 0.3

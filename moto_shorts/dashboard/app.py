@@ -20,6 +20,7 @@ from .. import ffmpeg as ff
 from ..captions.generate import caption_text
 from ..config import ROOT, load_config
 from ..edit.grade import filter_chain
+from ..edit.looks import LABELS, LOOKS
 from ..pipeline import POSTED_KEEP_DAYS, Pipeline, _age_days
 
 cfg = load_config()
@@ -90,6 +91,8 @@ def _view(r) -> dict:
     src = pipe.db.source(d["source_id"]) if d.get("source_id") else None
     d["source_name"] = src["filename"] if src else ""
     d["source_duration"] = float(src["duration"] or 0) if src else 0
+    d["cuts"] = json.loads(d["cuts"]) if d.get("cuts") else []
+    d["look_now"] = d.get("look") or d.get("look_auto") or "moody"
     return d
 
 
@@ -100,7 +103,7 @@ def index(request: Request):
     return templates.TemplateResponse(request, "index.html", {
         "review": review, "posted": posted, "status": pipe.status(), "jobs": _jobs,
         "handoff_dir": str(cfg.path("paths", "handoff_dir")), "keep_days": POSTED_KEEP_DAYS,
-        "yt_mode": cfg["youtube"].get("mode", "manual"), "now": local_time(datetime.now(timezone.utc).isoformat())})
+        "yt_mode": cfg["youtube"].get("mode", "manual"), "looks": LOOKS, "look_labels": LABELS, "now": local_time(datetime.now(timezone.utc).isoformat())})
 
 
 @app.get("/media/{clip_id}/{what}")
@@ -109,7 +112,9 @@ def media(clip_id: int, what: str):
     if not clip:
         raise HTTPException(404)
     if what == "preview":
-        p = clip["social_path"] or clip["master_path"]
+        p = clip["preview_path"] or clip["social_path"] or clip["master_path"]
+    elif what == "base_preview":
+        p = clip["base_preview_path"] or clip["preview_path"]
     elif what == "instagram":
         p = clip["instagram_path"]
     elif what == "thumb":
@@ -125,28 +130,72 @@ def media(clip_id: int, what: str):
     return FileResponse(p, headers={"Cache-Control": "no-store"})
 
 
+def _compare_point(clip) -> tuple[Path, float]:
+    """A representative moment of the clip in its source footage."""
+    if clip["kind"] == "short" and clip["source_id"]:
+        return pipe.ensure_local(clip["source_id"]), clip["start"] + clip["duration"] * 0.4
+    segs = [s for s in json.loads(clip["segments"] or "[]") if not s.get("teaser")] or json.loads(clip["segments"] or "[]")
+    s = max(segs, key=lambda x: x["duration"])
+    return pipe.ensure_local(s["source_id"]), s["start"] + s["duration"] * 0.5
+
+
 @app.get("/compare/{clip_id}/{which}.jpg")
-def compare(clip_id: int, which: str, strength: float = 1.0):
-    """Before/after frames for the grade slider."""
+def compare(clip_id: int, which: str, strength: float | None = None, look: str | None = None, w: int = 1280):
+    """Frames for the look previews and the before/after + strength sliders."""
     clip = pipe.db.clip(clip_id)
-    if not clip or clip["kind"] != "short" or not clip["master_path"]:
+    if not clip or not (clip["base_path"] or clip["master_path"]):
         raise HTTPException(404)
-    out_dir = Path(clip["master_path"]).parent / "compare"
+    out_dir = Path(clip["base_path"] or clip["master_path"]).parent / "compare"
     out_dir.mkdir(parents=True, exist_ok=True)
-    src = pipe.ensure_local(clip["source_id"])
-    t = clip["start"] + clip["duration"] * 0.4
-    tag = f"{clip['start']:.1f}"
+    src, t = _compare_point(clip)
+    tag = f"{t:.1f}_{w}"
     if which == "before":
         out = out_dir / f"before_{tag}.jpg"
         if not out.exists():
-            ff.extract_frame(src, t, out, vf="scale=1280:-2")
+            ff.extract_frame(src, t, out, vf=f"scale={w}:-2")
     else:
-        out = out_dir / f"after_{tag}_{int(strength * 100)}.jpg"
+        look = look if look in LOOKS else (clip["look"] or clip["look_auto"] or "moody")
+        st = 1.0 if strength is None else max(0.0, min(float(strength), 1.0))
+        out = out_dir / f"after_{tag}_{look}_{int(st * 100)}.jpg"
         if not out.exists():
-            g = pipe.grade.with_strength(strength)
+            g = pipe.grade_for(clip, look, st)
             g.grain = 0
-            ff.extract_frame(src, t, out, vf=f"scale=1280:-2,{filter_chain(g, width=1280)}")
+            ff.extract_frame(src, t, out, vf=f"scale={w}:-2,{filter_chain(g, width=w)}")
     return FileResponse(out)
+
+
+@app.post("/clip/{clip_id}/look")
+def set_look(clip_id: int, bg: BackgroundTasks, look: str = Form(...), strength: float = Form(1.0),
+             music: str = Form("")):
+    if look not in LOOKS:
+        raise HTTPException(400)
+    pipe.db.update_clip(clip_id, look=look, grade_strength=max(0.0, min(strength, 1.0)), music="1" if music else None)
+    _rerender(bg, clip_id, f"applying the {LABELS[look]} look")
+    return RedirectResponse(f"/#clip{clip_id}", status_code=303)
+
+
+@app.get("/edit/{clip_id}", response_class=HTMLResponse)
+def editor(request: Request, clip_id: int):
+    clip = pipe.db.clip(clip_id)
+    if not clip or not clip["base_path"]:
+        raise HTTPException(404, "Render this video first")
+    return templates.TemplateResponse(request, "edit.html", {"c": _view(clip), "jobs": _jobs})
+
+
+@app.post("/clip/{clip_id}/cuts")
+def save_cuts(clip_id: int, bg: BackgroundTasks, cuts: str = Form("[]")):
+    try:
+        data = [[float(a), float(b)] for a, b in json.loads(cuts) if float(b) > float(a)]
+    except (ValueError, TypeError):
+        raise HTTPException(400, "bad cuts")
+    _jobs[clip_id] = "applying your cuts (queued)"
+    bg.add_task(_run, clip_id, "applying your cuts", pipe.apply_edit, clip_id, data)
+    return RedirectResponse(f"/#clip{clip_id}", status_code=303)
+
+
+@app.get("/long", response_class=HTMLResponse)
+def long_page(request: Request):
+    return templates.TemplateResponse(request, "long.html", {"days": pipe.ride_days(), "jobs": _jobs})
 
 
 @app.post("/clip/{clip_id}/save")
@@ -216,7 +265,7 @@ def reject(clip_id: int):
 @app.post("/upload/{kind}")
 def upload(kind: str, bg: BackgroundTasks, file: UploadFile = File(...)):
     """Your own edited clip. short: blur layout + grade + 3 platform exports. long: grade only."""
-    if kind not in ("short", "long"):
+    if kind not in ("short", "long", "original"):
         raise HTTPException(400)
     dest_dir = cfg.sub("uploads")
     name = Path(file.filename or "upload.mp4").name
@@ -234,8 +283,8 @@ def run_now(bg: BackgroundTasks):
 
 
 @app.post("/build-long")
-def build_long(bg: BackgroundTasks):
-    bg.add_task(_run, 0, "building long video", pipe.maybe_build_long, True)
+def build_long(bg: BackgroundTasks, day: str = Form("")):
+    bg.add_task(_run, 0, "building long video", pipe.build_long, day or None)
     return RedirectResponse("/", status_code=303)
 
 

@@ -296,3 +296,73 @@ def test_reference_weights_75_25():
     infl = {"black": 1.0, "tint": [1.0, 1.0, 1.0]}
     out = a.blend([([main] * 3, 0.75), ([infl] * 8, 0.25)])
     assert out["black"] == pytest.approx(0.25) and out["tint"][0] == pytest.approx(0.25)
+
+
+# ---------------------------------------------------------------- looks, clarity, cuts, long videos
+def _mk(tmp_path, name="src.mp4", d=6, src="testsrc2=s=640x360:r=30"):
+    p = tmp_path / name
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"{src}:d={d}", "-f", "lavfi", "-i",
+                    f"sine=f=120:d={d}", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(p)], check=True)
+    return p
+
+
+def test_keep_ranges_merges_and_clamps():
+    from moto_shorts.edit.render import keep_ranges
+    assert keep_ranges(10, [[2, 3], [2.5, 4], [9, 12]]) == [(0.0, 2.0), (4.0, 9.0)]
+    assert keep_ranges(10, [[0, 1]]) == [(1.0, 10.0)]
+
+
+def test_apply_cuts_length(tmp_path):
+    from moto_shorts.edit.render import RenderSettings, apply_cuts
+    src = _mk(tmp_path, d=8)
+    s = RenderSettings(encoder="libx264", bitrate_master="2M")
+    out = apply_cuts(src, [[0, 1], [3, 4.5]], tmp_path / "cut.mp4", s)
+    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                str(out)], capture_output=True, text=True).stdout)
+    assert abs(dur - 5.5) < 0.2
+
+
+def _frame(path, vf):
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-vf", f"{vf},scale=64:36",
+                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+    return np.frombuffer(raw, np.uint8).reshape(36, 64, 3).astype(float)
+
+
+def test_clarity_brightens_only_bottom(tmp_path):
+    from moto_shorts.edit.grade import clarity_segment
+    src = _mk(tmp_path, d=1, src="color=gray:s=320x180:r=30")
+    plain = _frame(src, "null")
+    lifted = _frame(src, clarity_segment(1.0))
+    assert abs(lifted[2].mean() - plain[2].mean()) < 3          # top unchanged
+    assert lifted[34].mean() > plain[34].mean() + 8              # bottom (bike) brighter
+
+
+def test_five_looks_differ(tmp_path):
+    from moto_shorts.edit.looks import LOOKS, load_look
+    from moto_shorts.config import load_config
+    cfg = load_config(Path(__file__).resolve().parent.parent / "config.example.yaml")
+    src = _mk(tmp_path, d=1)
+    frames = []
+    for lk in LOOKS:
+        g = load_look(lk, cfg)
+        g.grain = 0
+        frames.append(_frame(src, filter_chain(g, width=320)))
+    for i in range(len(frames)):
+        for j in range(i + 1, len(frames)):
+            assert np.abs(frames[i] - frames[j]).mean() > 0.5, (LOOKS[i], LOOKS[j])
+
+
+def test_auto_look_rules():
+    from moto_shorts.edit.looks import auto_look
+    grey = [np.full((20, 20, 3), 0.45, np.float32)]
+    autumn = [np.tile(np.array([0.85, 0.45, 0.1], np.float32), (20, 20, 1))]
+    snow = [np.tile(np.array([0.70, 0.78, 0.92], np.float32), (20, 20, 1))]
+    assert auto_look(grey) in ("moody", "natural")
+    assert auto_look(autumn) == "golden"
+    assert auto_look(snow) == "cold_steel"
+
+
+def test_grade_blend_endpoints():
+    a, b = Grade(saturation=0.8), Grade(saturation=1.2)
+    assert a.blend(b, 0).saturation == pytest.approx(0.8) and a.blend(b, 1).saturation == pytest.approx(1.2)
+    assert a.blend(b, 0.5).curve_master[0][1] == pytest.approx(a.curve_master[0][1])

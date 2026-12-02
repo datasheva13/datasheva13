@@ -1,0 +1,12 @@
+# Natural: clean and true-to-life. Light contrast, honest colors.
+name: natural
+base_contrast: 1.07
+base_saturation: 1.10
+curve_master: [[0.0, 0.015], [0.25, 0.22], [0.5, 0.5], [0.75, 0.77], [1.0, 0.97]]
+shadows_rgb: [0.0, 0.0, 0.0]
+midtones_rgb: [0.0, 0.0, 0.0]
+highlights_rgb: [0.0, 0.0, 0.0]
+saturation: 1.0
+greens_desat: 0.06
+grain: 3
+vignette: 0.15

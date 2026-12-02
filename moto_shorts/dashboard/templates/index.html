@@ -43,7 +43,14 @@
   .frames input { display:none; }
   .compare { position:relative; max-width:480px; border-radius:8px; overflow:hidden; }
   .compare img { display:block; width:100%; }
-  .compare .after { position:absolute; inset:0; clip-path: inset(0 0 0 50%); }
+  .compare .afterwrap { position:absolute; inset:0; clip-path: inset(0 0 0 50%); }
+  .compare .afterwrap img { display:block; width:100%; }
+  .lookrow { display:grid; grid-template-columns: repeat(5, 1fr); gap:8px; }
+  .lookbtn { padding:4px; text-align:center; font-size:13px; }
+  .lookbtn img { width:100%; border-radius:6px; display:block; margin-bottom:4px; }
+  a.btn { display:inline-block; background:#24272a; color:var(--text); border:1px solid #33373b; border-radius:8px; padding:9px 14px; text-decoration:none; }
+  a.btn:hover { border-color:var(--accent); }
+  @media (max-width: 900px) { .lookrow { grid-template-columns: repeat(3, 1fr); } }
   .meta { color:var(--dim); font-size:13px; }
   .pill { display:inline-block; padding:2px 9px; border-radius:99px; border:1px solid var(--line); font-size:12px; color:var(--dim); }
   .job { color:var(--accent); }
@@ -65,7 +72,7 @@
     {% if status.last_run_finished %}Last run: {{ status.last_run_finished|local }}{% endif %}
     {% for id, j in jobs.items() %}<span class="pill job">⏳ {{ j }}</span>{% endfor %}
     <form method="post" action="/run-now"><button>Run now</button></form>
-    <form method="post" action="/build-long"><button>Build long video</button></form>
+    <a class="btn" href="/long">Build long video</a>
   </div>
 </header>
 <main>
@@ -86,14 +93,15 @@
     {% if c.master_path %}<video src="/media/{{ c.id }}/preview?v={{ c.start }}-{{ c.hook|length }}" controls loop playsinline preload="metadata"></video>{% endif %}
     <p class="meta">
       <span class="pill">{{ 'LONG VIDEO' if c.kind == 'long' else 'SHORT' }}</span>
-      {% if c.origin == 'upload' %}<span class="pill">YOUR UPLOAD</span>{% endif %}
+      {% if (c.origin or '').startswith('upload') %}<span class="pill">YOUR UPLOAD</span>{% endif %}
       {{ c.duration|mmss }} · {{ c.created_at|local }}
       {% if c.source_name and c.kind == 'short' %}<br>{{ c.source_name }} @ {{ c.start|mmss }}–{{ (c.start + c.duration)|mmss }}{% endif %}
       {% if c.job %}<br><span class="job">⏳ {{ c.job }}… (page refreshes)</span>{% endif %}
     </p>
     {% if c.status == 'failed' or c.error %}<div class="err">{{ c.error }}</div>{% endif %}
+    {% if c.base_path %}<div class="row" style="margin:8px 0"><a class="btn" href="/edit/{{ c.id }}">✂ Cut / edit{% if c.cuts %} ({{ c.cuts|length }} cut{{ 's' if c.cuts|length > 1 }}){% endif %}</a></div>{% endif %}
 
-    {% if c.kind == 'short' and c.origin != 'upload' %}
+    {% if c.kind == 'short' and c.origin == 'auto' %}
     <form method="post" action="/clip/{{ c.id }}/trim">
       <label>Trim (seconds)</label>
       <div class="row">
@@ -106,7 +114,7 @@
         <button name="end_delta" value="-2">−2s</button><button name="end_delta" value="-0.5">−½</button>
         <button name="end_delta" value="0.5">+½</button><button name="end_delta" value="2">+2s</button>
       </div>
-      <p class="meta">Earlier = −, later = +. Re-renders after each click. The opening (best moment) stays fixed; the jump back to the start is blended automatically.</p>
+      <p class="meta">Earlier = −, later = +. Re-renders after each click (clears cuts). The opening (best moment) stays fixed; the jump back to the start is blended automatically.</p>
     </form>
     {% endif %}
   </div>
@@ -161,25 +169,41 @@
         <p class="meta">Pick a frame first, then click a word.</p>
       </form>
 
-      <form method="post" action="/clip/{{ c.id }}/rerender">
-        <label>Color grade strength</label>
-        {% if c.kind == 'short' and c.master_path %}
-        <div class="compare" id="cmp{{ c.id }}">
-          <img src="/compare/{{ c.id }}/before.jpg" alt="before">
-          <img class="after" src="/compare/{{ c.id }}/after.jpg?strength={{ c.grade_strength if c.grade_strength is not none else 1 }}" alt="after">
-        </div>
-        <input type="range" min="0" max="100" value="50" style="width:100%;max-width:480px" oninput="document.querySelector('#cmp{{ c.id }} .after').style.clipPath='inset(0 0 0 '+this.value+'%)'">
-        <p class="meta">Drag: left = original Flat footage, right = graded.</p>
-        {% endif %}
-        {% set gs = c.grade_strength if c.grade_strength is not none else 1 %}
-        <div class="row">
-          <input type="range" name="strength" min="0" max="1" step="0.05" value="{{ gs }}" oninput="this.nextElementSibling.textContent=Math.round(this.value*100)+'%'">
-          <span>{{ (gs * 100)|int }}%</span>
-        </div>
-        <label style="text-transform:none"><input type="checkbox" name="music" value="1" {{ 'checked' if c.music }}> Add music under the exhaust (from your music folder)</label>
-        <div class="row" style="margin-top:8px"><button>Re-render</button></div>
-      </form>
     </div>
+
+    {% if c.base_path %}
+    <form method="post" action="/clip/{{ c.id }}/look" class="looks">
+      <label>Color look: click to preview, then Apply</label>
+      <div class="lookrow">
+        {% for lk in looks %}
+        <button type="button" class="lookbtn {{ 'sel' if lk == c.look_now }}" data-look="{{ lk }}" onclick="pickLook({{ c.id }}, '{{ lk }}', this)">
+          <img src="/compare/{{ c.id }}/after.jpg?look={{ lk }}&w=360" alt="{{ look_labels[lk] }}" loading="lazy">
+          <span>{{ look_labels[lk] }}{% if lk == c.look_auto %} · auto pick{% endif %}</span>
+        </button>
+        {% endfor %}
+      </div>
+      {% set gs = c.grade_strength if c.grade_strength is not none else 1 %}
+      <div class="cols" style="margin-top:10px">
+        <div>
+          <div class="compare" id="cmp{{ c.id }}" data-look="{{ c.look_now }}">
+            <img class="before" src="/compare/{{ c.id }}/before.jpg" alt="original">
+            <div class="afterwrap"><img class="after" src="/compare/{{ c.id }}/after.jpg?look={{ c.look_now }}&strength={{ gs }}" alt="graded"></div>
+          </div>
+          <input type="range" min="0" max="100" value="50" style="width:100%" oninput="document.querySelector('#cmp{{ c.id }} .afterwrap').style.clipPath='inset(0 0 0 '+this.value+'%)'">
+          <p class="meta">Wipe: left = original Flat footage, right = graded.</p>
+        </div>
+        <div>
+          <label>Strength <span id="strv{{ c.id }}">{{ (gs * 100)|int }}%</span></label>
+          <input type="range" id="str{{ c.id }}" name="strength" min="0" max="1" step="0.05" value="{{ gs }}" style="width:100%"
+                 onpointerdown="strStart({{ c.id }})" oninput="strLive({{ c.id }})" onchange="strExact({{ c.id }})">
+          <p class="meta">The picture updates as you drag.</p>
+          <input type="hidden" name="look" id="look{{ c.id }}" value="{{ c.look_now }}">
+          <label style="text-transform:none"><input type="checkbox" name="music" value="1" {{ 'checked' if c.music }}> Add music under the exhaust (from your music folder)</label>
+          <div class="row" style="margin-top:8px"><button class="primary">Apply look</button></div>
+        </div>
+      </div>
+    </form>
+    {% endif %}
 
     <div class="row" style="margin-top:22px; border-top:1px solid var(--line); padding-top:16px">
       <form method="post" action="/clip/{{ c.id }}/approve"><button class="primary" {{ 'disabled' if c.job or not c.master_path }}>Approve → Posted</button></form>
@@ -226,23 +250,46 @@
 {% endfor %}
 
 <h2 id="upload">Upload your own edit</h2>
-<div class="uploads">
-  <form method="post" action="/upload/short" enctype="multipart/form-data">
-    <strong>Short</strong>
-    <p class="meta">Blur background + color grade + exports for YouTube Shorts, TikTok and Instagram. Your cut is kept as-is.</p>
+<div class="uploads" style="grid-template-columns:1fr">
+  <form method="post" action="/upload/short" enctype="multipart/form-data" id="upform">
+    <div class="row" style="gap:18px">
+      <label style="text-transform:none;margin:0"><input type="radio" name="mode" value="short" checked onchange="upMode(this)"> <strong>Short</strong>: blur background + grade + YouTube/TikTok/Instagram files</label>
+      <label style="text-transform:none;margin:0"><input type="radio" name="mode" value="long" onchange="upMode(this)"> <strong>Long video</strong>: grade, 4K 16:9 for YouTube</label>
+      <label style="text-transform:none;margin:0"><input type="radio" name="mode" value="original" onchange="upMode(this)"> <strong>Keep original format</strong>: grade only</label>
+    </div>
+    <p class="meta">After it's processed you can pick a look and cut it like any other video.</p>
     <input type="file" name="file" accept="video/*" required>
-    <div class="row" style="margin-top:10px"><button class="primary">Upload short</button></div>
-  </form>
-  <form method="post" action="/upload/long" enctype="multipart/form-data">
-    <strong>Long video (over a minute)</strong>
-    <p class="meta">Color grade only, exported in 4K for YouTube.</p>
-    <input type="file" name="file" accept="video/*" required>
-    <div class="row" style="margin-top:10px"><button class="primary">Upload long video</button></div>
+    <div class="row" style="margin-top:10px"><button class="primary">Upload</button></div>
   </form>
 </div>
 <p class="meta" style="margin:8px 24px">Large files take a moment to upload. The result appears under “To review”.</p>
 </main>
 <script>
+function upMode(r) { document.getElementById('upform').action = '/upload/' + r.value; }
+function cmpImg(id) { return document.querySelector('#cmp' + id + ' .after'); }
+function pickLook(id, look, btn) {
+  document.getElementById('look' + id).value = look;
+  document.getElementById('cmp' + id).dataset.look = look;
+  btn.parentElement.querySelectorAll('.lookbtn').forEach(b => b.classList.toggle('sel', b === btn));
+  strExact(id);
+}
+function strStart(id) {            // full-strength image, faded by opacity while dragging = instant preview
+  const look = document.getElementById('cmp' + id).dataset.look, img = cmpImg(id);
+  img.src = '/compare/' + id + '/after.jpg?look=' + look + '&strength=1';
+}
+function strLive(id) {
+  const v = parseFloat(document.getElementById('str' + id).value);
+  document.getElementById('strv' + id).textContent = Math.round(v * 100) + '%';
+  cmpImg(id).style.opacity = v;
+}
+function strExact(id) {             // exact render for the chosen strength when you let go
+  const look = document.getElementById('cmp' + id).dataset.look, img = cmpImg(id);
+  const v = parseFloat(document.getElementById('str' + id).value);
+  document.getElementById('strv' + id).textContent = Math.round(v * 100) + '%';
+  const pre = new Image();
+  pre.onload = () => { img.src = pre.src; img.style.opacity = 1; };
+  pre.src = '/compare/' + id + '/after.jpg?look=' + look + '&strength=' + v;
+}
 function copyCap(id, btn) { copyEl('cap' + id, btn); }
 function copyEl(elId, btn) {
   const t = document.getElementById(elId).innerText;

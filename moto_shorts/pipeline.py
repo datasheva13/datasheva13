@@ -16,15 +16,16 @@ from .analyze.audio import analyze_audio
 from .analyze.bikecheck import check_bike, per_second_factors
 from .analyze.proxy import make_proxies
 from .analyze.score import Analysis, Candidate, combine, select, windows
-from .analyze.telemetry import read_telemetry
+from .analyze.telemetry import distance_km, read_telemetry
 from .analyze.video import analyze_video
 from .captions.generate import CaptionSet, fallback_captions, generate_captions
 from .config import Config
 from .db import DB, now
 from .edit.grade import Grade
 from .edit.loopcut import best_loop_pair
-from .edit.render import (RenderSettings, Segment, normalization_for, render_instagram_rotated, render_long,
-                          render_short, render_social)
+from .edit.looks import auto_look, load_look
+from .edit.render import (RenderSettings, Segment, apply_cuts, normalization_for, render_instagram_rotated,
+                          render_long, render_original, render_preview, render_short, render_social)
 from .ingest.gopro_cloud import GoProCloud, TokenExpired, inbox_files, move_into
 from .thumbnails.make import find_font, grab_graded_frames, make_thumbnail
 
@@ -142,7 +143,8 @@ class Pipeline:
                                     telem=an.telem, quality=an.quality, embeddings=an.embeddings,
                                     onset_times=an.onset_times,
                                     speed=t.speed_kmh, climb=t.climb)
-                self.db.update_source(s["id"], status="analyzed", analysis_path=str(out))
+                self.db.update_source(s["id"], status="analyzed", analysis_path=str(out),
+                                      lat=t.lat, lon=t.lon, gps_checked=1)
                 wav.unlink(missing_ok=True)
                 self.bike_check(s["id"], video_proxy)
             except Exception as e:
@@ -286,13 +288,52 @@ class Pipeline:
                 return float(hits[0]) - 0.05
         return start + dur * 0.5
 
+    # ------------------------------------------------------------------ looks
+    def _auto_look(self, source_id: int, start: float, dur: float) -> str:
+        from .edit.render import sample_frames
+        src = self.ensure_local(source_id)
+        frames = sample_frames(src, [start + dur * f for f in (0.2, 0.45, 0.7, 0.9)])
+        s = self.db.source(source_id)
+        claude = None
+        if s["bike_check"]:
+            chk = json.loads(s["bike_check"])
+            if chk.get("times"):
+                times = np.array(chk["times"])
+                near = [c for t, c in zip(times, chk["colors"]) if start - 30 <= t <= start + dur + 30]
+                claude = float(np.mean(near)) if near else None
+        return auto_look(frames, claude)
+
+    def grade_for(self, clip, look: str | None = None, strength: float | None = None) -> Grade:
+        """The clip's chosen look (or the automatic pick) at its strength."""
+        name = look or clip["look"] or clip["look_auto"] or "moody"
+        s = strength if strength is not None else (clip["grade_strength"] if clip["grade_strength"] is not None else 1.0)
+        return load_look(name, self.cfg).with_strength(s)
+
+    def _ensure_auto_look(self, clip_id: int) -> None:
+        clip = self.db.clip(clip_id)
+        if clip["look_auto"]:
+            return
+        try:
+            if clip["kind"] == "short" and clip["source_id"]:
+                la = self._auto_look(clip["source_id"], clip["start"], clip["duration"])
+            else:
+                segs = json.loads(clip["segments"] or "[]")
+                la = self._auto_look(segs[0]["source_id"], segs[0]["start"], segs[0]["duration"]) if segs else "moody"
+        except Exception as e:
+            log(f"auto look failed ({e}) - using Moody")
+            la = "moody"
+        self.db.update_clip(clip_id, look_auto=la)
+
+    # ------------------------------------------------------------------ render
     def render_short_clip(self, clip_id: int) -> None:
         clip = self.db.clip(clip_id)
         out_dir = self.cfg.sub("output") / f"short_{clip_id}"
         out_dir.mkdir(parents=True, exist_ok=True)
         try:
             src = self.ensure_local(clip["source_id"])
-            grade = self.grade.with_strength(clip["grade_strength"] if clip["grade_strength"] is not None else 1.0)
+            self._ensure_auto_look(clip_id)
+            clip = self.db.clip(clip_id)
+            grade = self.grade_for(clip)
             start, dur = clip["start"], clip["duration"]
 
             frames = grab_graded_frames(src, [start + dur * f for f in (0.15, 0.4, 0.65, 0.9)],
@@ -311,23 +352,45 @@ class Pipeline:
             settings = RenderSettings.from_config(self.cfg)
             norm = normalization_for(src, start, dur, grade)
             split = self._loop_split(clip["source_id"], start, dur, clip["loop_split"]) if clip["loop"] else None
-            log(f"rendering short {clip_id} ({settings.encoder}) ...")
+            log(f"rendering short {clip_id} ({clip['look'] or clip['look_auto']} look, {settings.encoder}) ...")
             music = self._music(bool(clip["music"]))
-            master = render_short(src, start, dur, out_dir / "youtube_short_4k.mp4", settings, grade, norm,
-                                  hook_file, font, music, loop_split=split)
-            social = render_social(master, out_dir / "social_1080.mp4", settings)
-            ig = social                                      # Instagram: same vertical layout as TikTok
-            icfg = self.cfg.get("instagram", {}) or {}
-            if icfg.get("layout", "vertical") == "rotated":
-                ig = render_instagram_rotated(src, start, dur, out_dir / "instagram_rotated_1080.mp4", settings,
-                                              grade, norm, hook_file, font, icfg.get("rotate", "clockwise"), music)
+            base = render_short(src, start, dur, out_dir / "youtube_short_4k.mp4", settings, grade, norm,
+                                hook_file, font, music, loop_split=split)
+            base_prev = render_preview(base, out_dir / "edit_preview.mp4")
             thumbs = self._thumbs(frames, clip["thumb_word"] or "RIDE", out_dir, frame_index=1)
-            self.db.update_clip(clip_id, status="rendered", master_path=str(master), social_path=str(social),
-                                instagram_path=str(ig), thumb_options=[str(f) for f in frames],
-                                thumb_path=str(thumbs), error=None)
+            self.db.update_clip(clip_id, base_path=str(base), base_preview_path=str(base_prev),
+                                thumb_options=[str(f) for f in frames], thumb_path=str(thumbs))
+            self._finish(clip_id)
         except Exception as e:
             log(f"short {clip_id} failed: {e}")
             self.db.update_clip(clip_id, status="failed", error=f"{e}\n{traceback.format_exc()[-1500:]}")
+
+    def _finish(self, clip_id: int) -> None:
+        """Apply your cuts to the full render, then build the platform files from the result."""
+        clip = self.db.clip(clip_id)
+        settings = RenderSettings.from_config(self.cfg)
+        base = Path(clip["base_path"])
+        cuts = json.loads(clip["cuts"] or "[]")
+        master = base
+        if cuts:
+            master = apply_cuts(base, cuts, base.with_name(base.stem + "_edited.mp4"), settings)
+        fields: dict = {"master_path": str(master), "status": "rendered", "error": None}
+        if clip["kind"] == "short":
+            social = render_social(master, base.with_name("social_1080.mp4"), settings)
+            fields.update(social_path=str(social), instagram_path=str(social), preview_path=str(social))
+        else:
+            fields["preview_path"] = str(render_preview(master, base.with_name("preview.mp4")))
+        self.db.update_clip(clip_id, **fields)
+
+    def apply_edit(self, clip_id: int, cuts: list[list[float]]) -> None:
+        """Save cuts (seconds on the full render) and rebuild the files - no full re-render needed."""
+        self.db.update_clip(clip_id, cuts=json.dumps(cuts))
+        try:
+            log(f"applying {len(cuts)} cut(s) to {clip_id} ...")
+            self._finish(clip_id)
+        except Exception as e:
+            log(f"edit {clip_id} failed: {e}")
+            self.db.update_clip(clip_id, error=f"Edit failed: {e}")
 
     def _thumbs(self, frames: list[Path], word: str, out_dir: Path, frame_index: int = 1) -> Path:
         t = self.cfg["thumbnails"]
@@ -340,23 +403,25 @@ class Pipeline:
         frames = [Path(p) for p in json.loads(clip["thumb_options"] or "[]")]
         if not frames:
             return
-        p = self._thumbs(frames, word, Path(clip["master_path"]).parent, frame_index=frame_index)
+        p = self._thumbs(frames, word, Path(clip["base_path"] or clip["master_path"]).parent, frame_index=frame_index)
         self.db.update_clip(clip_id, thumb_word=word, thumb_path=str(p))
 
     def trim(self, clip_id: int, start_delta: float, end_delta: float) -> None:
-        """Move the start/end (seconds, + = later). Stays inside the source file, min 5 s."""
+        """Move the start/end (seconds, + = later). Stays inside the source file, min 5 s.
+        Cuts made in the editor refer to the old timing, so they are cleared."""
         clip = self.db.clip(clip_id)
         src = self.db.source(clip["source_id"])
         start = max(0.0, clip["start"] + start_delta)
         end = min(float(src["duration"] or 1e9), clip["start"] + clip["duration"] + end_delta)
         if end - start < 5:
             end = start + 5
-        self.db.update_clip(clip_id, start=round(start, 2), duration=round(end - start, 2))
+        self.db.update_clip(clip_id, start=round(start, 2), duration=round(end - start, 2), cuts=None)
 
     # ------------------------------------------------------------------ your own uploads
     def add_upload(self, path: Path, kind: str) -> int:
-        """kind 'short': blur layout + grade + all 3 platform exports (no loop re-cut, you edited it).
-        kind 'long': colour grade only, 4K 16:9 for YouTube."""
+        """kind 'short': blur layout + grade + all 3 platform exports (your cut kept as-is).
+        kind 'long': colour grade, 4K 16:9 for YouTube.
+        kind 'original': colour grade only, same size and shape as your file."""
         info = ff.probe(path)
         sid = self.db.add_source(f"upload:{path.name}:{path.stat().st_size}", path.name, str(path),
                                  info.creation_time, info.duration, origin="upload")
@@ -368,58 +433,148 @@ class Pipeline:
         else:
             cid = self.db.add_clip("long", None, 0.0, info.duration, 0.0, None,
                                    [{"source_id": sid, "start": 0.0, "duration": info.duration}])
-            self.db.update_clip(cid, origin="upload")
+            self.db.update_clip(cid, origin="upload_original" if kind == "original" else "upload")
             self.render_long_clip(cid)
         return cid
 
-    # ------------------------------------------------------------------ long video
-    def unused_good_seconds(self) -> float:
-        lcfg = self.cfg["longform"]
-        cands, _ = self._free_candidates(int(lcfg["segment_min_seconds"]), int(lcfg["segment_max_seconds"]))
-        if not cands:
-            return 0.0
-        threshold = np.percentile([c.score for c in cands], 60)
-        picks = select([c for c in cands if c.score >= threshold], 50, similarity_limit=0.995)
-        return float(sum(c.duration for c in picks))
+    # ------------------------------------------------------------------ long video (manual)
+    def _source_location(self, s) -> tuple[float | None, float | None]:
+        if s["gps_checked"]:
+            return s["lat"], s["lon"]
+        lat = lon = None
+        p = Path(s["path"])
+        if p.exists():
+            try:
+                t = read_telemetry(p)
+                lat, lon = t.lat, t.lon
+            except Exception:
+                pass
+            self.db.update_source(s["id"], lat=lat, lon=lon, gps_checked=1)
+        return lat, lon
 
-    def maybe_build_long(self, force: bool = False) -> int | None:
+    def _local_day(self, iso: str | None) -> str:
+        if not iso:
+            return "unknown"
+        try:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(self.cfg["paths"].get("timezone", "America/Denver"))
+        except Exception:
+            tz = timezone.utc
+        t = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        return t.astimezone(tz).date().isoformat()
+
+    def ride_days(self) -> list[dict]:
+        """Ride days = footage from the same local date and the same place (within 15 km)."""
+        used = self.db.used_ranges()
+        by_day: dict[str, list] = {}
+        for s in self.db.sources("analyzed"):
+            if s["usable"] == 0 or s["origin"] != "auto" or not s["analysis_path"]:
+                continue
+            by_day.setdefault(self._local_day(s["captured_at"]), []).append(s)
+        groups = []
+        for day, sources in by_day.items():
+            places: list[dict] = []
+            for s in sorted(sources, key=lambda r: r["captured_at"] or ""):
+                lat, lon = self._source_location(s)
+                home = None
+                for pl in places:
+                    if lat is None or pl["lat"] is None:
+                        if lat is None and pl["lat"] is None:
+                            home = pl
+                    elif distance_km(lat, lon, pl["lat"], pl["lon"]) <= 15:
+                        home = pl
+                    if home:
+                        break
+                if home is None:
+                    home = {"lat": lat, "lon": lon, "sources": []}
+                    places.append(home)
+                home["sources"].append(s)
+            for i, pl in enumerate(places):
+                good = 0.0
+                for s in pl["sources"]:
+                    an, _ = self.load_analysis(s["id"])
+                    free = np.ones(len(an.total), bool)
+                    for b, e in used.get(s["id"], []):
+                        free[int(b):int(e) + 1] = False
+                    good += float(((an.total >= 0.3) & free).sum())
+                where = f"{pl['lat']:.3f}, {pl['lon']:.3f}" if pl["lat"] is not None else "location unknown"
+                groups.append({"key": f"{day}#{i}", "day": day, "where": where,
+                               "source_ids": [s["id"] for s in pl["sources"]],
+                               "videos": len(pl["sources"]), "good_minutes": round(good / 60, 1)})
+        return sorted(groups, key=lambda g: g["day"], reverse=True)
+
+    def build_long(self, day_key: str | None = None) -> int | None:
+        """One day, one place, chronological - opened by a short teaser of the day's best moment."""
         lcfg = self.cfg["longform"]
-        if not lcfg.get("enabled"):
+        groups = self.ride_days()
+        if not groups:
+            log("long video: no analyzed rides yet")
             return None
-        if self.db.clips(("pending", "rendered"), kind="long") and not force:
-            return None                                   # one waiting for approval already
-        available = self.unused_good_seconds()
-        if available < float(lcfg["min_unused_minutes"]) * 60 and not force:
-            log(f"long video: {available / 60:.1f} min of good unused footage (need {lcfg['min_unused_minutes']})")
-            return None
+        group = next((g for g in groups if g["key"] == day_key), None) if day_key else None
+        group = group or max(groups, key=lambda g: g["good_minutes"])
+        ids = set(group["source_ids"])
         cands, onsets = self._free_candidates(int(lcfg["segment_min_seconds"]), int(lcfg["segment_max_seconds"]))
+        cands = [c for c in cands if c.source_id in ids]
+        if not cands:
+            log(f"long video: no unused good footage on {group['day']}")
+            return None
+        # prefer one GoPro file: the one with the most good footage gets a bonus
+        per_src: dict[int, float] = {}
+        for c in cands:
+            per_src[c.source_id] = per_src.get(c.source_id, 0) + c.score
+        main_src = max(per_src, key=per_src.get)
+        for c in cands:
+            if c.source_id == main_src:
+                c.score += 0.05
         target = float(lcfg["target_minutes"]) * 60
         picks: list[Candidate] = []
-        for c in select(cands, 40, similarity_limit=0.97, onsets=onsets):
+        for c in select(cands, 60, similarity_limit=0.985, onsets=onsets):
             if sum(p.duration for p in picks) >= target:
                 break
             picks.append(c)
-        if not picks:
-            return None
-        picks.sort(key=lambda c: (self.db.source(c.source_id)["captured_at"] or "", c.start))   # feels like one ride
-        segs = [{"source_id": c.source_id, "start": c.start, "duration": c.duration} for c in picks]
-        clip_id = self.db.add_clip("long", None, 0, sum(c.duration for c in picks),
+        picks.sort(key=lambda c: (self.db.source(c.source_id)["captured_at"] or "", c.start))   # the story, in order
+        # teaser: 4 s around the single best second of the chosen footage
+        best = max(picks, key=lambda c: c.score)
+        an, _ = self.load_analysis(best.source_id)
+        seg = an.total[int(best.start):int(best.end)]
+        peak = best.start + float(np.argmax(seg)) if len(seg) else best.start
+        teaser_len = float(lcfg.get("teaser_seconds", 4))
+        segs = [{"source_id": best.source_id, "start": max(peak - 1.0, 0.0), "duration": teaser_len, "teaser": True}]
+        segs += [{"source_id": c.source_id, "start": c.start, "duration": c.duration} for c in picks]
+        clip_id = self.db.add_clip("long", None, 0, sum(s["duration"] for s in segs),
                                    float(np.mean([c.score for c in picks])), None, segs)
+        log(f"long video for {group['day']} ({group['where']}): {len(picks)} segments + teaser")
         self.render_long_clip(clip_id)
         return clip_id
+
+    def maybe_build_long(self, force: bool = False, day_key: str | None = None) -> int | None:
+        """Kept for compatibility: builds only when asked (or longform.auto: true)."""
+        if not force and not self.cfg["longform"].get("auto", False):
+            return None
+        return self.build_long(day_key)
 
     def render_long_clip(self, clip_id: int) -> None:
         clip = self.db.clip(clip_id)
         out_dir = self.cfg.sub("output") / f"long_{clip_id}"
         out_dir.mkdir(parents=True, exist_ok=True)
-        upload = clip["origin"] == "upload"
+        upload = (clip["origin"] or "").startswith("upload")
         try:
-            grade = self.grade.with_strength(clip["grade_strength"] if clip["grade_strength"] is not None else 1.0)
+            self._ensure_auto_look(clip_id)
+            clip = self.db.clip(clip_id)
+            grade = self.grade_for(clip)
             segs = []
-            for i, s in enumerate(json.loads(clip["segments"])):
+            part = 0
+            for s in json.loads(clip["segments"]):
                 src = self.ensure_local(s["source_id"])
-                segs.append(Segment(src, s["start"], s["duration"], normalization_for(src, s["start"], s["duration"], grade),
-                                    title=f"Section {i + 1}"))
+                if s.get("teaser"):
+                    title = "Teaser"
+                else:
+                    part += 1
+                    title = f"Part {part}"
+                segs.append(Segment(src, s["start"], s["duration"],
+                                    normalization_for(src, s["start"], s["duration"], grade), title=title))
             if upload:
                 s0 = segs[0]
                 frames = grab_graded_frames(s0.src, [s0.start + s0.duration * f for f in (0.2, 0.4, 0.6, 0.8)],
@@ -434,15 +589,21 @@ class Pipeline:
                 clip = self.db.clip(clip_id)
             settings = RenderSettings.from_config(self.cfg)
             log(f"rendering long video {clip_id} ({len(segs)} segments, {clip['duration'] / 60:.1f} min) ...")
-            master, chapters = render_long(segs, out_dir / "youtube_long_4k.mp4", settings, grade, fades=not upload)
+            if clip["origin"] == "upload_original":
+                base = render_original(segs[0].src, out_dir / "graded_original.mp4", settings, grade, segs[0].norm)
+                chapters = []
+            else:
+                base, chapters = render_long(segs, out_dir / "youtube_long_4k.mp4", settings, grade, fades=not upload)
+            base_prev = render_preview(base, out_dir / "edit_preview.mp4")
             thumb = self._thumbs(frames, clip["thumb_word"] or "RIDE", out_dir, frame_index=0)
             (out_dir / "chapters.json").write_text(json.dumps(chapters), encoding="utf-8")
             desc = clip["description"] or ""
             if not upload and len(chapters) >= 3 and "0:00" not in desc:   # YouTube chapters: first must be 0:00
                 desc += "\n\n" + "\n".join(f"{int(t // 60)}:{int(t % 60):02d} {name}" for t, name in chapters)
                 self.db.update_clip(clip_id, description=desc)
-            self.db.update_clip(clip_id, status="rendered", master_path=str(master), thumb_path=str(thumb),
-                                thumb_options=[str(f) for f in frames], error=None)
+            self.db.update_clip(clip_id, base_path=str(base), base_preview_path=str(base_prev),
+                                thumb_path=str(thumb), thumb_options=[str(f) for f in frames])
+            self._finish(clip_id)
         except Exception as e:
             log(f"long video {clip_id} failed: {e}")
             self.db.update_clip(clip_id, status="failed", error=f"{e}\n{traceback.format_exc()[-1500:]}")
@@ -555,7 +716,7 @@ class Pipeline:
             k = max(per_day - max(waiting - 3 * per_day, 0), 0)      # don't pile up if you're away
             for cid in self.pick_shorts(k):
                 self.render_short_clip(cid)
-            self.maybe_build_long()
+            self.maybe_build_long()            # only if longform.auto: true - otherwise use the dashboard
         finally:
             self.set_status(last_run_finished=now(), running=False)
         log("daily run finished - open the dashboard to review")

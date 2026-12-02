@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build long video</title>
+<style>
+  :root { --bg:#0e0f10; --card:#17191b; --line:#26292c; --text:#e9e6e1; --dim:#8d8a85; --accent:#c9a46a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; }
+  header { position:sticky; top:0; background:rgba(14,15,16,.96); display:flex; justify-content:space-between; align-items:center; padding:14px 24px; border-bottom:1px solid var(--line); }
+  h1 { font-weight:300; letter-spacing:.3em; font-size:16px; margin:0; }
+  main { max-width:900px; margin:0 auto; padding:20px 24px 60px; }
+  .day { display:flex; justify-content:space-between; align-items:center; gap:12px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:10px; }
+  button, a.btn { background:#24272a; color:var(--text); border:1px solid #33373b; border-radius:8px; padding:9px 14px; font:inherit; cursor:pointer; text-decoration:none; }
+  button.primary { background:var(--accent); color:#151310; border-color:var(--accent); font-weight:600; }
+  .meta { color:var(--dim); font-size:13px; }
+</style>
+</head>
+<body>
+<header><h1>LONG VIDEO</h1><a class="btn" href="/">← Dashboard</a></header>
+<main>
+  <p class="meta">A long video tells one ride: footage from a single day and place, in the order you rode it, opened by a few seconds of the day's best moment. It appears under “To review” when ready (a few minutes to half an hour).</p>
+  <form method="post" action="/build-long" class="day">
+    <div><strong>Auto</strong><br><span class="meta">The day with the most good unused footage</span></div>
+    <button class="primary">Build</button>
+  </form>
+  {% for d in days %}
+  <form method="post" action="/build-long" class="day">
+    <input type="hidden" name="day" value="{{ d.key }}">
+    <div><strong>{{ d.day }}</strong> · {{ d.where }}<br>
+      <span class="meta">{{ d.videos }} video{{ 's' if d.videos != 1 }} · {{ d.good_minutes }} min of good unused footage</span></div>
+    <button {{ 'disabled' if d.good_minutes < 1 }}>Build</button>
+  </form>
+  {% endfor %}
+  {% if not days %}<p class="meta">No analyzed rides yet. Run the daily process first.</p>{% endif %}
+</main>
+</body>
+</html>

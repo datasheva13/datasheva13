@@ -1,0 +1,13 @@
+# Vibrant: rich, lively color that still looks real (no neon / HDR).
+# tools/analyze_refs.py overwrites this from your vibrant reference video.
+name: vibrant
+base_contrast: 1.12
+base_saturation: 1.18
+curve_master: [[0.0, 0.01], [0.25, 0.20], [0.5, 0.51], [0.75, 0.80], [1.0, 0.975]]
+shadows_rgb: [-0.01, 0.0, 0.02]
+midtones_rgb: [0.0, 0.0, 0.0]
+highlights_rgb: [0.02, 0.01, -0.01]
+saturation: 1.08
+greens_desat: 0.04
+grain: 3
+vignette: 0.2
