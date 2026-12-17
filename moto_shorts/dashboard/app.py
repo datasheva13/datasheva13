@@ -20,8 +20,9 @@ from .. import ffmpeg as ff
 from ..captions.generate import caption_text
 from ..config import ROOT, load_config
 from ..edit.grade import filter_chain
-from ..edit.looks import LABELS, LOOKS
+from ..edit.looks import LABELS, LOOKS, all_looks
 from ..pipeline import POSTED_KEEP_DAYS, Pipeline, _age_days
+from . import api
 
 cfg = load_config()
 pipe = Pipeline(cfg)
@@ -66,6 +67,10 @@ def _run(clip_id: int, label: str, fn, *args) -> None:
             fn(*args)
     finally:
         _jobs.pop(clip_id, None)
+
+
+api.init(pipe, _run, _jobs)
+app.include_router(api.router)
 
 
 def _rerender(bg: BackgroundTasks, clip_id: int, label: str) -> None:
@@ -167,19 +172,26 @@ def compare(clip_id: int, which: str, strength: float | None = None, look: str |
 @app.post("/clip/{clip_id}/look")
 def set_look(clip_id: int, bg: BackgroundTasks, look: str = Form(...), strength: float = Form(1.0),
              music: str = Form("")):
-    if look not in LOOKS:
+    if look not in [k for k, _ in all_looks(cfg)]:
         raise HTTPException(400)
-    pipe.db.update_clip(clip_id, look=look, grade_strength=max(0.0, min(strength, 1.0)), music="1" if music else None)
-    _rerender(bg, clip_id, f"applying the {LABELS[look]} look")
+    st = max(0.0, min(strength, 1.0))
+    pipe.db.update_clip(clip_id, look=look, grade_strength=st, music="1" if music else None)
+    edl = pipe.get_edl(clip_id)
+    edl.update(look=look, strength=st)
+    edl["music"]["enabled"] = bool(music)
+    pipe.save_edl(clip_id, edl)
+    pipe.log_decision("look", clip_id, look=look, strength=st, scope="video")
+    _rerender(bg, clip_id, f"applying the {LABELS.get(look, look)} look")
     return RedirectResponse(f"/#clip{clip_id}", status_code=303)
 
 
 @app.get("/edit/{clip_id}", response_class=HTMLResponse)
 def editor(request: Request, clip_id: int):
     clip = pipe.db.clip(clip_id)
-    if not clip or not clip["base_path"]:
-        raise HTTPException(404, "Render this video first")
-    return templates.TemplateResponse(request, "edit.html", {"c": _view(clip), "jobs": _jobs})
+    if not clip:
+        raise HTTPException(404)
+    pipe.get_edl(clip_id)
+    return templates.TemplateResponse(request, "timeline.html", {"c": _view(clip), "clip_id": clip_id})
 
 
 @app.post("/clip/{clip_id}/cuts")
@@ -211,6 +223,7 @@ def set_hook(clip_id: int, bg: BackgroundTasks, hook: str = Form(""), custom: st
     text = (custom or hook).strip()
     if text:
         pipe.db.update_clip(clip_id, hook=text)
+        pipe.log_decision("hook", clip_id, hook=text, typed=bool(custom.strip()))
         _rerender(bg, clip_id, "putting the new hook on the video")
     return RedirectResponse(f"/#clip{clip_id}", status_code=303)
 
@@ -221,6 +234,7 @@ def thumbnail(clip_id: int, pick: str = Form(""), word: str = Form(""), frame: i
     clip = pipe.db.clip(clip_id)
     chosen = chosen.split()[0].upper() if chosen else (clip["thumb_word"] or "RIDE")
     pipe.rethumb(clip_id, chosen, frame)
+    pipe.log_decision("thumb_word", clip_id, word=chosen, typed=bool(word.strip() and not pick))
     return RedirectResponse(f"/#clip{clip_id}", status_code=303)
 
 
@@ -235,6 +249,10 @@ def trim(clip_id: int, bg: BackgroundTasks, start_delta: float = Form(0.0), end_
 @app.post("/clip/{clip_id}/rerender")
 def rerender(clip_id: int, bg: BackgroundTasks, strength: float = Form(1.0), music: str = Form("")):
     pipe.db.update_clip(clip_id, grade_strength=max(0.0, min(1.0, strength)), music="1" if music else None)
+    edl = pipe.get_edl(clip_id)
+    edl["strength"] = max(0.0, min(1.0, strength))
+    edl["music"]["enabled"] = bool(music)
+    pipe.save_edl(clip_id, edl)
     _rerender(bg, clip_id, "re-rendering")
     return RedirectResponse(f"/#clip{clip_id}", status_code=303)
 

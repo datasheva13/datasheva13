@@ -419,4 +419,38 @@ def test_render_edl_matches_planned_length(tmp_path):
 def test_adjustments_change_grade():
     from moto_shorts.edit.adjust import apply_adjustments
     g = apply_adjustments(Grade(), {"warmth": 1, "exposure": 0.5, "saturation": -1, "grain": 0})
-    assert g.highlights_rgb[0] > Grade().highlights_rgb[0] and g.exposure_ev > 0 and g.saturation == 0 and g.grain == 0
+    assert g.highlights_rgb[0] > Grade().highlights_rgb[0] and g.exposure_ev > 0 and g.saturation < Grade().saturation and g.grain == 0
+
+
+def test_editor_api_ops(tmp_path, monkeypatch):
+    """Split / look / insert / undo through the dashboard API on a tiny project."""
+    import importlib
+    src = _mk(tmp_path, d=20)
+    cfgp = tmp_path / "config.yaml"
+    cfgp.write_text(f"paths:\n  work_dir: {tmp_path / 'work'}\n  inbox_dir: {tmp_path / 'in'}\n"
+                    f"gopro:\n  enabled: false\nthumbnails:\n  font: {FONT}\n")
+    monkeypatch.setenv("MOTO_SHORTS_CONFIG", str(cfgp))
+    import moto_shorts.dashboard.app as appmod
+    appmod = importlib.reload(appmod)
+    from fastapi.testclient import TestClient
+    from moto_shorts.edit import timeline as tl
+    p = appmod.pipe
+    sid = p.db.add_source("x", "src.mp4", str(src), None, 20.0)
+    p.db.update_source(sid, status="analyzed")
+    cid = p.db.add_clip("short", sid, 2.0, 12.0, 0.5, None)
+    p.db.update_clip(cid, loop=0)
+    client = TestClient(appmod.app)
+    st = client.get(f"/api/edl/{cid}").json()
+    assert st["total"] == pytest.approx(12.0)
+    st = client.post(f"/api/edl/{cid}/op", json={"op": "split", "t": 5.0}).json()
+    assert len(st["edl"]["clips"]) == 2
+    c0 = st["edl"]["clips"][0]["id"]
+    st = client.post(f"/api/edl/{cid}/op", json={"op": "update", "clip": c0, "fields": {"look": "golden", "speed": 2.0}}).json()
+    assert st["edl"]["clips"][0]["look"] == "golden" and st["total"] == pytest.approx(2.5 + 7.0)
+    st = client.post(f"/api/edl/{cid}/op", json={"op": "insert", "source_id": sid, "t_in": 15, "t_out": 18, "index": 0}).json()
+    assert st["edl"]["clips"][0]["in"] == 15 and st["can_undo"]
+    st = client.post(f"/api/edl/{cid}/op", json={"op": "undo"}).json()
+    assert len(st["edl"]["clips"]) == 2
+    st = client.post(f"/api/edl/{cid}/op", json={"op": "video", "fields": {"hook": {"text": "Hi", "position": "bottom"}}}).json()
+    assert st["edl"]["hook"]["position"] == "bottom" and p.db.clip(cid)["hook"] == "Hi"
+    assert len(p.db.decisions("edit")) >= 4

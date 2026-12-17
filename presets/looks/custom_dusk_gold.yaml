@@ -1,0 +1,39 @@
+strength: 1.0
+base_contrast: 1.048
+base_saturation: 1.096
+curve_master:
+- - 0.0
+  - 0.024
+- - 0.25
+  - 0.226
+- - 0.5
+  - 0.508
+- - 0.75
+  - 0.774
+- - 1.0
+  - 0.96
+shadows_rgb:
+- 0.0
+- 0.0
+- 0.016
+midtones_rgb:
+- 0.029600000000000005
+- 0.0064
+- -0.0256
+highlights_rgb:
+- 0.05600000000000001
+- 0.016
+- -0.04800000000000001
+saturation: 1.0
+greens_desat: 0.096
+grain: 4.0
+vignette: 0.24
+lut: null
+lut_mix: 1.0
+normalize_exposure: true
+normalize_white_balance: true
+target_luma: 0.43
+max_exposure_ev: 0.6
+exposure_ev: 0.0
+bike_clarity: 0.6
+name: custom_dusk_gold

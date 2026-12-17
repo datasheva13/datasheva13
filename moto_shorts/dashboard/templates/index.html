@@ -99,7 +99,7 @@
       {% if c.job %}<br><span class="job">⏳ {{ c.job }}… (page refreshes)</span>{% endif %}
     </p>
     {% if c.status == 'failed' or c.error %}<div class="err">{{ c.error }}</div>{% endif %}
-    {% if c.base_path %}<div class="row" style="margin:8px 0"><a class="btn" href="/edit/{{ c.id }}">✂ Cut / edit{% if c.cuts %} ({{ c.cuts|length }} cut{{ 's' if c.cuts|length > 1 }}){% endif %}</a></div>{% endif %}
+    {% if c.base_path %}<div class="row" style="margin:8px 0"><a class="btn" href="/edit/{{ c.id }}">✂ Edit (timeline)</a></div>{% endif %}
 
     {% if c.kind == 'short' and c.origin == 'auto' %}
     <form method="post" action="/clip/{{ c.id }}/trim">

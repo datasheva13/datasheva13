@@ -11,10 +11,20 @@ LOOKS = ["moody", "vibrant", "natural", "golden", "cold_steel"]
 LABELS = {"moody": "Moody", "vibrant": "Vibrant", "natural": "Natural", "golden": "Golden", "cold_steel": "Cold steel"}
 
 
+def all_looks(cfg) -> list[tuple[str, str]]:
+    """Built-in looks + your saved ones: [(name, label)]."""
+    out = [(k, LABELS[k]) for k in LOOKS]
+    d = cfg.path("style", "looks_dir")
+    for p in sorted(d.glob("custom_*.yaml")) if d.exists() else []:
+        label = p.stem[len("custom_"):].replace("_", " ").title()
+        out.append((p.stem, label))
+    return out
+
+
 def load_look(name: str, cfg) -> Grade:
     """Moody = your main preset (style.preset: the reference look); others from presets/looks/."""
     moody = Grade.load(cfg.path("style", "preset"))
-    if name in (None, "", "moody") or name not in LOOKS:
+    if name in (None, "", "moody"):
         return moody
     p = cfg.path("style", "looks_dir") / f"{name}.yaml"
     if not p.exists():

@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Timeline editor</title>
+<style>
+  :root { --bg:#0e0f10; --card:#17191b; --card2:#1d2022; --line:#26292c; --text:#e9e6e1; --dim:#8d8a85; --accent:#c9a46a; --bad:#d27a6a; --ok:#7fb48a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; }
+  header { position:sticky; top:0; z-index:20; background:rgba(14,15,16,.97); display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; padding:10px 18px; border-bottom:1px solid var(--line); }
+  h1 { font-weight:300; letter-spacing:.3em; font-size:15px; margin:0; }
+  button, a.btn, select { background:#24272a; color:var(--text); border:1px solid #33373b; border-radius:8px; padding:7px 12px; font:inherit; cursor:pointer; text-decoration:none; }
+  button:hover, a.btn:hover { border-color:var(--accent); }
+  button:disabled { opacity:.4; cursor:default; }
+  button.primary { background:var(--accent); color:#151310; border-color:var(--accent); font-weight:600; }
+  button.danger { color:var(--bad); }
+  button.sel { border-color:var(--accent); color:var(--accent); }
+  input[type=text], input[type=number], textarea { background:#0f1112; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:6px 8px; font:inherit; }
+  input[type=number] { width:80px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .meta { color:var(--dim); font-size:12px; }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 380px; gap:16px; padding:14px 18px 40px; }
+  @media (max-width: 1050px) { main { grid-template-columns: 1fr; } }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
+  .player { display:flex; justify-content:center; background:#000; border-radius:10px; overflow:hidden; position:relative; min-height:200px; }
+  .player video { max-height:56vh; max-width:100%; display:block; }
+  .stale { position:absolute; top:10px; left:10px; background:rgba(201,164,106,.92); color:#151310; padding:4px 10px; border-radius:6px; font-size:12px; font-weight:600; }
+  .tlwrap { margin-top:12px; overflow-x:auto; padding-bottom:6px; }
+  .ruler { position:relative; height:18px; font-size:10px; color:var(--dim); }
+  .ruler span { position:absolute; border-left:1px solid #33373b; padding-left:3px; height:18px; }
+  .track { position:relative; height:74px; background:#0f1112; border:1px solid var(--line); border-radius:8px; }
+  .clip { position:absolute; top:4px; bottom:4px; border-radius:6px; background:#2a2d30 center/cover no-repeat; border:2px solid transparent; overflow:hidden; cursor:grab; }
+  .clip.sel { border-color:var(--accent); }
+  .clip .lab { position:absolute; left:0; right:0; bottom:0; padding:2px 6px; font-size:11px; background:linear-gradient(transparent, rgba(0,0,0,.85)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .clip .badge { position:absolute; top:3px; left:4px; right:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:10px; background:rgba(0,0,0,.6); padding:1px 5px; border-radius:4px; }
+  .clip .h { position:absolute; top:0; bottom:0; width:9px; background:rgba(201,164,106,.0); cursor:ew-resize; z-index:2; }
+  .clip .h:hover, .clip.sel .h { background:rgba(201,164,106,.55); }
+  .clip .h.l { left:0; } .clip .h.r { right:0; }
+  .clip .tr { position:absolute; top:3px; right:4px; font-size:10px; color:var(--accent); background:rgba(0,0,0,.6); padding:1px 5px; border-radius:4px; }
+  .playhead { position:absolute; top:-4px; bottom:-4px; width:2px; background:#fff; z-index:5; pointer-events:none; }
+  .dropmark { position:absolute; top:0; bottom:0; width:3px; background:var(--accent); z-index:6; display:none; }
+  .clock { font-variant-numeric:tabular-nums; font-size:18px; }
+  h3 { font-size:12px; letter-spacing:.12em; color:var(--dim); text-transform:uppercase; margin:14px 0 6px; font-weight:500; }
+  h3:first-child { margin-top:0; }
+  .tabs { display:flex; gap:4px; margin-bottom:10px; flex-wrap:wrap; }
+  .tabs button { padding:6px 10px; font-size:13px; }
+  .sl { display:grid; grid-template-columns: 96px 1fr 44px; gap:8px; align-items:center; margin:3px 0; }
+  .sl input[type=range] { width:100%; }
+  .lookgrid { display:grid; grid-template-columns: repeat(3, 1fr); gap:6px; }
+  .lookgrid button { padding:3px; font-size:11px; }
+  .lookgrid img { width:100%; display:block; border-radius:5px; margin-bottom:3px; aspect-ratio:16/9; object-fit:cover; background:#111; }
+  .bigprev { width:100%; border-radius:8px; display:block; background:#111; min-height:120px; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.7); z-index:50; display:none; align-items:center; justify-content:center; }
+  .modal .box { background:var(--card); border:1px solid var(--line); border-radius:14px; width:min(980px, 94vw); max-height:88vh; overflow:auto; padding:16px; }
+  .srclist { display:grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap:8px; }
+  .srclist button { text-align:left; padding:6px; }
+  .srclist img { width:100%; border-radius:6px; display:block; margin-bottom:4px; aspect-ratio:16/9; object-fit:cover; }
+  .strip { display:flex; gap:3px; overflow-x:auto; padding:6px 0; }
+  .strip img { height:64px; border-radius:4px; cursor:pointer; border:2px solid transparent; }
+  .strip img.in { border-color:var(--ok); } .strip img.out { border-color:var(--bad); } .strip img.mid { border-color:#555; }
+  .strip .best { outline:2px solid var(--accent); outline-offset:-2px; }
+  .err { color:var(--bad); font-size:12px; white-space:pre-wrap; }
+  .kbd { font-size:11px; color:var(--dim); }
+  hr { border:0; border-top:1px solid var(--line); margin:12px 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row" style="gap:14px">
+    <a class="btn" href="/#clip{{ clip_id }}">← Dashboard</a>
+    <h1>TIMELINE</h1>
+    <span class="meta">{{ c.hook or c.title }}</span>
+  </div>
+  <div class="row">
+    <button id="undoB" onclick="op({op:'undo'})" title="Ctrl+Z">↶ Undo</button>
+    <button id="redoB" onclick="op({op:'redo'})" title="Ctrl+Y">↷ Redo</button>
+    <button onclick="if(confirm('Go back to the version the app made?')) op({op:'revert'})">Revert to original</button>
+    <button onclick="preview()" id="prevB">▶ Update preview</button>
+    <button class="primary" onclick="finalRender()">Final render</button>
+  </div>
+</header>
+<main>
+  <section>
+    <div class="panel">
+      <div class="player"><video id="v" controls playsinline preload="auto"></video><div class="stale" id="stale">Preview out of date: press Update preview</div></div>
+      <div class="row" style="justify-content:space-between; margin-top:8px">
+        <div class="row">
+          <button onclick="nudge(-1)">−1s</button><button onclick="nudge(-1/30)">◂ frame</button>
+          <button onclick="nudge(1/30)">frame ▸</button><button onclick="nudge(1)">+1s</button>
+          <span style="width:10px"></span>
+          <button onclick="splitHere()" title="S">✂ Split at playhead</button>
+          <button onclick="selDo('duplicate')" title="D">Duplicate</button>
+          <button class="danger" onclick="selDo('delete')" title="Del">Delete clip</button>
+          <button onclick="openLib()" title="A">+ Add clip</button>
+        </div>
+        <div class="row"><span class="clock" id="clock">0:00.0</span><span class="meta" id="tot"></span></div>
+      </div>
+      <div class="tlwrap" id="tlwrap">
+        <div class="ruler" id="ruler"></div>
+        <div class="track" id="track"><div class="playhead" id="ph"></div><div class="dropmark" id="drop"></div></div>
+      </div>
+      <p class="kbd">Drag clips to reorder · drag a clip's edges to trim · click the track to move the playhead · Space play · ←/→ step (Shift = 1 s) · S split · D duplicate · Del delete · A add · Ctrl+Z / Ctrl+Y</p>
+      <div class="err" id="err"></div>
+    </div>
+  </section>
+
+  <aside class="panel" id="side">
+    <div class="tabs">
+      <button id="tabClip" class="sel" onclick="tab('clip')">Selected clip</button>
+      <button id="tabColor" onclick="tab('color')">Color</button>
+      <button id="tabVideo" onclick="tab('video')">Whole video</button>
+      <button id="tabText" onclick="tab('text')">Text</button>
+    </div>
+    <div id="pane"></div>
+  </aside>
+</main>
+
+<div class="modal" id="lib"><div class="box">
+  <div class="row" style="justify-content:space-between"><strong>Add a clip from your footage</strong><button onclick="closeLib()">Close</button></div>
+  <p class="meta">Pick a ride, then click a frame for the start (green) and another for the end (red). Gold outlines = best moments.</p>
+  <div class="srclist" id="srclist"></div>
+  <div id="picker" style="display:none">
+    <hr>
+    <div class="row" style="justify-content:space-between"><strong id="pickName"></strong><button onclick="backToList()">← Other rides</button></div>
+    <div class="row"><span class="meta">Zoom</span><button onclick="stripStep(10)">10 s</button><button onclick="stripStep(4)">4 s</button><button onclick="stripStep(1)">1 s</button></div>
+    <div class="strip" id="strip"></div>
+    <div class="row">
+      Start <input type="number" id="pin" step="0.1"> s · End <input type="number" id="pout" step="0.1"> s
+      <span class="meta" id="plen"></span>
+      <button class="primary" onclick="insertPicked()">Insert after selected clip</button>
+    </div>
+    <img id="pickPrev" class="bigprev" style="max-width:480px; margin-top:8px; display:none">
+  </div>
+</div></div>
+
+<script>
+const CID = {{ clip_id }};
+let S = null, sel = null, curTab = 'clip', pxs = 40, previewVer = -1, dirty = false;
+const v = document.getElementById('v'), track = document.getElementById('track');
+const fmt = t => { t = Math.max(0, t); return Math.floor(t / 60) + ':' + (t % 60).toFixed(1).padStart(4, '0'); };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function api(path, body) {
+  const r = await fetch('/api' + path, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (!r.ok) { document.getElementById('err').textContent = 'Error: ' + (await r.text()); throw new Error('api'); }
+  document.getElementById('err').textContent = '';
+  return r.json();
+}
+async function load() { S = await api('/edl/' + CID); render(); }
+async function op(o) { const before = JSON.stringify(S.edl); S = await api('/edl/' + CID + '/op', o); if (JSON.stringify(S.edl) !== before) dirty = true; render(); }
+
+function clipLen(c) { return Math.max(c.out - c.in, 0) / (c.speed || 1); }
+function selClip() { return S.edl.clips.find(c => c.id === sel); }
+
+function render() {
+  if (!S.edl.clips.find(c => c.id === sel)) sel = S.edl.clips[0]?.id;
+  document.getElementById('undoB').disabled = !S.can_undo;
+  document.getElementById('redoB').disabled = !S.can_redo;
+  document.getElementById('tot').textContent = ' / ' + fmt(S.total) + ' · ' + S.edl.clips.length + ' clips';
+  const wrapW = document.getElementById('tlwrap').clientWidth - 4;
+  pxs = Math.max(12, Math.min(120, wrapW / Math.max(S.total, 1)));
+  track.style.width = Math.max(wrapW, S.total * pxs + 20) + 'px';
+  track.querySelectorAll('.clip').forEach(e => e.remove());
+  S.edl.clips.forEach((c, i) => {
+    const d = document.createElement('div');
+    d.className = 'clip' + (c.id === sel ? ' sel' : '');
+    d.style.left = (S.offsets[i] * pxs) + 'px'; d.style.width = Math.max(clipLen(c) * pxs - 2, 14) + 'px';
+    d.style.backgroundImage = `url(/api/source/${c.source_id}/frame.jpg?t=${((c.in + c.out) / 2).toFixed(1)}&w=240)`;
+    d.draggable = true; d.dataset.id = c.id;
+    const trn = i > 0 && c.transition?.type !== 'cut' ? (c.transition.type === 'dip' ? '◐ dip' : '⧓ dissolve') : '';
+    const badges = [trn, c.speed && c.speed != 1 ? c.speed + '×' : '', c.look ? (S.looks.find(l => l[0] === c.look) || [0, c.look])[1] : '', c.framing?.mode === 'crop' ? 'crop' : ''].filter(Boolean).join(' · ');
+    d.innerHTML = `<div class="h l"></div><div class="h r"></div>${badges ? `<span class="badge">${esc(badges)}</span>` : ''}` +
+      `<div class="lab">${i + 1}. ${esc(c.title || (S.sources[c.source_id]?.name || ''))} · ${clipLen(c).toFixed(1)}s</div>`;
+    d.addEventListener('mousedown', e => { if (!e.target.classList.contains('h')) { sel = c.id; renderSide(); markSel(); } });
+    d.addEventListener('dragstart', e => { if (e.target.classList.contains('h')) { e.preventDefault(); return; } e.dataTransfer.setData('text/plain', c.id); });
+    d.querySelectorAll('.h').forEach(h => h.addEventListener('mousedown', e => startTrim(e, c, i, h.classList.contains('l'))));
+    track.appendChild(d);
+  });
+  const ruler = document.getElementById('ruler'); ruler.innerHTML = ''; ruler.style.width = track.style.width;
+  const step = S.total > 300 ? 30 : S.total > 90 ? 10 : S.total > 30 ? 5 : 1;
+  for (let t = 0; t <= S.total + 0.01; t += step) ruler.innerHTML += `<span style="left:${t * pxs}px">${fmt(t).replace('.0', '')}</span>`;
+  const pv = S.preview || {};
+  if (pv.state === 'ready' && pv.version !== previewVer) { previewVer = pv.version; const t = v.currentTime; v.src = '/api/edl/' + CID + '/preview.mp4?v=' + pv.version; v.currentTime = t; dirty = false; }
+  document.getElementById('stale').style.display = (dirty || pv.state !== 'ready') ? 'block' : 'none';
+  document.getElementById('stale').textContent = pv.state === 'rendering' ? 'Rendering preview…' : pv.state === 'error' ? 'Preview failed: see below' : 'Preview out of date: press Update preview';
+  if (pv.state === 'error') document.getElementById('err').textContent = pv.error;
+  renderSide();
+}
+function markSel() { track.querySelectorAll('.clip').forEach(e => e.classList.toggle('sel', e.dataset.id === sel)); }
+
+// ---- drag to reorder
+track.addEventListener('dragover', e => { e.preventDefault(); const x = e.clientX - track.getBoundingClientRect().left; const dm = document.getElementById('drop'); dm.style.display = 'block'; dm.style.left = x + 'px'; });
+track.addEventListener('dragleave', () => document.getElementById('drop').style.display = 'none');
+track.addEventListener('drop', e => {
+  e.preventDefault(); document.getElementById('drop').style.display = 'none';
+  const id = e.dataTransfer.getData('text/plain'); const t = (e.clientX - track.getBoundingClientRect().left) / pxs;
+  let idx = S.edl.clips.findIndex((c, i) => t < S.offsets[i] + clipLen(c) / 2); if (idx < 0) idx = S.edl.clips.length;
+  const from = S.edl.clips.findIndex(c => c.id === id); if (from < idx) idx -= 1;
+  if (from !== idx) op({op: 'move', clip: id, index: idx});
+});
+// ---- click track = move playhead
+track.addEventListener('click', e => { if (e.target === track || e.target.classList.contains('clip') || e.target.classList.contains('lab')) { seek((e.clientX - track.getBoundingClientRect().left) / pxs); } });
+function seek(t) { if (v.src) v.currentTime = Math.max(0, Math.min(t, S.total)); tick(t); }
+// ---- trim by dragging edges
+function startTrim(e, c, i, left) {
+  e.preventDefault(); e.stopPropagation(); sel = c.id; markSel();
+  const x0 = e.clientX, el = e.target.parentElement, w0 = el.offsetWidth, l0 = el.offsetLeft, srcDur = S.sources[c.source_id]?.duration || 1e9;
+  let delta = 0;
+  const mv = ev => {
+    delta = (ev.clientX - x0) / pxs * (c.speed || 1);
+    if (left) { delta = Math.max(-c.in, Math.min(delta, c.out - c.in - 0.5)); el.style.left = (l0 + delta / (c.speed || 1) * pxs) + 'px'; el.style.width = (w0 - delta / (c.speed || 1) * pxs) + 'px'; }
+    else { delta = Math.max(-(c.out - c.in - 0.5), Math.min(delta, srcDur - c.out)); el.style.width = (w0 + delta / (c.speed || 1) * pxs) + 'px'; }
+    el.querySelector('.lab').textContent = `${i + 1}. trim ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}s`;
+  };
+  const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+    if (Math.abs(delta) > 0.05) op(left ? {op: 'trim', clip: c.id, t_in: c.in + delta} : {op: 'trim', clip: c.id, t_out: c.out + delta}); else render(); };
+  document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+}
+// ---- playhead
+function tick(t) { t = t ?? v.currentTime; document.getElementById('clock').textContent = fmt(t); document.getElementById('ph').style.left = (t * pxs) + 'px'; }
+v.addEventListener('timeupdate', () => tick());
+function nudge(s) { v.pause(); seek((v.currentTime || 0) + s); }
+function splitHere() { op({op: 'split', t: v.currentTime || 0}); }
+function selDo(o) { if (sel) op({op: o, clip: sel}); }
+
+// ---- preview / final render
+async function preview() { await api('/edl/' + CID + '/preview', {}); S.preview = {state: 'rendering', version: previewVer}; render(); poll(); }
+async function poll() { const st = await api('/edl/' + CID); S.preview = st.preview; if (st.preview.state === 'rendering') { setTimeout(poll, 1500); } render(); }
+async function finalRender() { await api('/edl/' + CID + '/render', {}); location.href = '/#clip' + CID; }
+
+// ---- side panel
+function tab(t) { curTab = t; ['clip', 'color', 'video', 'text'].forEach(k => document.getElementById('tab' + k[0].toUpperCase() + k.slice(1)).classList.toggle('sel', k === t)); renderSide(); }
+function upd(fields) { op({op: 'update', clip: sel, fields}); }
+function vid(fields) { op({op: 'video', fields}); }
+function renderSide() {
+  const p = document.getElementById('pane'), c = selClip(); if (!c) { p.innerHTML = ''; return; }
+  const i = S.edl.clips.indexOf(c);
+  if (curTab === 'clip') {
+    const fr = c.framing || {}, tr = c.transition || {type: 'cut', dur: 0.25};
+    p.innerHTML = `
+      <h3>Clip ${i + 1} · ${esc(S.sources[c.source_id]?.name || '')}</h3>
+      <div class="row"><span class="meta">Source ${c.in.toFixed(1)}s → ${c.out.toFixed(1)}s</span></div>
+      <div class="row" style="margin-top:6px">In <input type="number" step="0.1" value="${c.in.toFixed(1)}" onchange="op({op:'trim',clip:sel,t_in:+this.value})">
+        Out <input type="number" step="0.1" value="${c.out.toFixed(1)}" onchange="op({op:'trim',clip:sel,t_out:+this.value})"></div>
+      <div class="row" style="margin-top:6px">Title <input type="text" value="${esc(c.title)}" placeholder="(chapter name, long videos)" onchange="upd({title:this.value})" style="flex:1"></div>
+      <h3>Speed</h3>
+      <div class="row">${[1, 1.25, 1.5, 2].map(s => `<button class="${(c.speed || 1) == s ? 'sel' : ''}" onclick="upd({speed:${s}})">${s}×</button>`).join('')}</div>
+      ${i > 0 ? `<h3>Transition into this clip</h3>
+      <div class="row">${[['cut', 'Cut'], ['dissolve', 'Dissolve'], ['dip', 'Dip to black']].map(([k, l]) => `<button class="${tr.type === k ? 'sel' : ''}" onclick="upd({transition:{type:'${k}',dur:${tr.dur || 0.25}}})">${l}</button>`).join('')}</div>
+      ${tr.type !== 'cut' ? `<div class="sl"><span>Length</span><input type="range" min="0.15" max="1.5" step="0.05" value="${tr.dur}" onchange="upd({transition:{type:'${tr.type}',dur:+this.value}})"><span>${(+tr.dur).toFixed(2)}s</span></div>` : ''}` : ''}
+      <h3>Audio</h3>
+      <div class="sl"><span>Volume</span><input type="range" min="0" max="2" step="0.05" value="${c.volume ?? 1}" onchange="upd({volume:+this.value})"><span>${Math.round((c.volume ?? 1) * 100)}%</span></div>
+      <div class="sl"><span>Fade in</span><input type="range" min="0" max="3" step="0.1" value="${c.fade_in || 0}" onchange="upd({fade_in:+this.value})"><span>${(c.fade_in || 0).toFixed(1)}s</span></div>
+      <div class="sl"><span>Fade out</span><input type="range" min="0" max="3" step="0.1" value="${c.fade_out || 0}" onchange="upd({fade_out:+this.value})"><span>${(c.fade_out || 0).toFixed(1)}s</span></div>
+      <label class="row"><input type="checkbox" ${c.boost ? 'checked' : ''} onchange="upd({boost:this.checked})"> Exhaust boost (fuller low end, crisper pops)</label>
+      ${S.edl.layout === 'vertical' ? `<h3>Vertical framing</h3>
+      <div class="row"><button class="${fr.mode !== 'crop' ? 'sel' : ''}" onclick="upd({framing:{mode:'blur'}})">Blur fill</button><button class="${fr.mode === 'crop' ? 'sel' : ''}" onclick="upd({framing:{mode:'crop'}})">Crop fill (full screen)</button></div>
+      ${fr.mode === 'crop' ? `<div class="sl"><span>Position</span><input type="range" min="0" max="1" step="0.01" value="${fr.x ?? 0.5}" onchange="upd({framing:{x:+this.value}})"><span>${Math.round((fr.x ?? 0.5) * 100)}%</span></div>
+      <div class="sl"><span>Zoom</span><input type="range" min="1" max="1.6" step="0.02" value="${fr.zoom ?? 1}" onchange="upd({framing:{zoom:+this.value}})"><span>${(fr.zoom ?? 1).toFixed(2)}×</span></div>` : ''}` : ''}
+      ${S.edl.layout !== 'original' ? `<label class="row" style="margin-top:6px"><input type="checkbox" ${fr.push_in !== false ? 'checked' : ''} onchange="upd({framing:{push_in:this.checked}})"> Slow push-in (camera move)</label>` : ''}
+      <hr><div class="row"><button onclick="tab('color')">Color for this clip →</button><button onclick="thumbHere()">Use playhead frame as thumbnail</button></div>`;
+  } else if (curTab === 'color') { renderColor(p, c); }
+  else if (curTab === 'video') { renderVideo(p); }
+  else { renderText(p); }
+}
+
+function lookName(k) { return (S.looks.find(l => l[0] === k) || [0, k || 'Video look'])[1]; }
+function renderColor(p, c) {
+  const scope = p.dataset.scope || 'clip';
+  const isClip = scope === 'clip';
+  const look = isClip ? c.look : S.edl.look, strength = isClip ? (c.strength ?? S.edl.strength ?? 1) : (S.edl.strength ?? 1);
+  const adj = isClip ? (c.adjust || {}) : (S.edl.adjust || {});
+  const q = (extra) => `/api/edl/${CID}/look.jpg?clip=${c.id}&w=360&` + new URLSearchParams(extra).toString();
+  p.innerHTML = `
+    <div class="row" style="margin-bottom:8px"><button class="${isClip ? 'sel' : ''}" onclick="document.getElementById('pane').dataset.scope='clip';renderSide()">This clip</button>
+      <button class="${!isClip ? 'sel' : ''}" onclick="document.getElementById('pane').dataset.scope='video';renderSide()">Whole video</button></div>
+    <img class="bigprev" id="cprev" src="${q({look: look || S.edl.look || 'moody', strength, adjust: JSON.stringify(adj)})}">
+    <h3>Look ${isClip && !c.look ? '<span class="meta" style="text-transform:none;letter-spacing:0">(using the video look)</span>' : ''}</h3>
+    <div class="lookgrid">${S.looks.map(([k, l]) => `<button class="${(look || (isClip ? '' : S.edl.look)) === k ? 'sel' : ''}" onclick="${isClip ? `upd({look:'${k}'})` : `vid({look:'${k}'})`}"><img loading="lazy" src="${q({look: k, strength: 1, adjust: '{}'})}">${esc(l)}</button>`).join('')}</div>
+    ${isClip && c.look ? `<div class="row" style="margin-top:6px"><button onclick="upd({look:null,strength:null,adjust:null})">Use the video look again</button></div>` : ''}
+    <h3>Strength</h3>
+    <div class="sl"><span>Strength</span><input type="range" id="str" min="0" max="1" step="0.05" value="${strength}" oninput="livePrev()" onchange="${isClip ? 'upd({strength:+this.value})' : 'vid({strength:+this.value})'}"><span>${Math.round(strength * 100)}%</span></div>
+    <h3>Fine-tune</h3>
+    ${Object.entries(S.sliders).map(([k, [label, lo, hi]]) => {
+      const val = adj[k] ?? (lo === 0 ? '' : 0);
+      return `<div class="sl"><span>${label}</span><input type="range" data-k="${k}" min="${lo}" max="${hi}" step="0.05" value="${val === '' ? (k === 'clarity' ? 0.6 : 0.3) : val}" oninput="livePrev()" onchange="setAdj('${scope}','${k}',+this.value)"><span>${val === '' ? 'look' : (+val).toFixed(2)}</span></div>`; }).join('')}
+    <div class="row" style="margin-top:8px">
+      <button onclick="setAdjAll('${scope}', {})">Reset sliders</button>
+      ${isClip ? `<button onclick="op({op:'update_all',fields:{look:${JSON.stringify(c.look)},strength:${JSON.stringify(c.strength ?? null)},adjust:${JSON.stringify(c.adjust ?? null)}}})">Copy to all clips</button>` : ''}
+      ${isClip && i0() > 0 ? `<button onclick="matchPrev()">Match previous clip</button>` : ''}
+    </div>
+    <hr><div class="row"><input type="text" id="lookname" placeholder="Name your look" style="flex:1"><button onclick="saveLook('${scope}')">Save as my look</button></div>
+    <p class="meta">Saved looks appear next to the 5 built-in ones for every video.</p>`;
+}
+function i0() { return S.edl.clips.indexOf(selClip()); }
+function curAdj(scope) { const c = selClip(); return JSON.parse(JSON.stringify(scope === 'clip' ? (c.adjust || {}) : (S.edl.adjust || {}))); }
+function setAdj(scope, k, val) { const a = curAdj(scope); a[k] = val; setAdjAll(scope, a); }
+function setAdjAll(scope, a) { scope === 'clip' ? upd({adjust: a}) : vid({adjust: a}); }
+let lpTimer = null;
+function livePrev() {   // instant approximation while dragging, exact frame shortly after
+  const img = document.getElementById('cprev'); if (!img) return;
+  const a = {}; document.querySelectorAll('#pane input[data-k]').forEach(r => a[r.dataset.k] = +r.value);
+  const s = +document.getElementById('str').value;
+  img.style.filter = `brightness(${1 + 0.35 * (a.exposure || 0)}) contrast(${1 + 0.25 * (a.contrast || 0)}) saturate(${(1 + 0.5 * (a.saturation || 0)) * (0.6 + 0.4 * s)}) sepia(${Math.max(0, a.warmth || 0) * 0.25}) hue-rotate(${-(a.tint || 0) * 12}deg)`;
+  clearTimeout(lpTimer);
+  lpTimer = setTimeout(() => {
+    const c = selClip(), scope = document.getElementById('pane').dataset.scope || 'clip';
+    const look = (scope === 'clip' ? c.look : S.edl.look) || S.edl.look || 'moody';
+    const pre = new Image(); pre.onload = () => { img.src = pre.src; img.style.filter = ''; };
+    pre.src = `/api/edl/${CID}/look.jpg?clip=${c.id}&w=360&` + new URLSearchParams({look, strength: s, adjust: JSON.stringify(a)});
+  }, 350);
+}
+function matchPrev() { const p = S.edl.clips[i0() - 1]; upd({look: p.look, strength: p.strength ?? null, adjust: p.adjust ?? null}); }
+async function saveLook(scope) {
+  const name = document.getElementById('lookname').value.trim(); if (!name) { alert('Give your look a name'); return; }
+  const c = selClip();
+  const r = await api('/looks/custom', {name, look: (scope === 'clip' ? c.look : null) || S.edl.look || 'moody', strength: scope === 'clip' ? (c.strength ?? S.edl.strength ?? 1) : (S.edl.strength ?? 1), adjust: scope === 'clip' ? {...(S.edl.adjust || {}), ...(c.adjust || {})} : (S.edl.adjust || {})});
+  S.looks = r.looks; renderSide();
+}
+
+function renderVideo(p) {
+  const m = S.edl.music || {}, f = S.edl.fades || {};
+  p.innerHTML = `
+    <h3>Video look</h3><p class="meta">Every clip uses this unless the clip has its own. Change it in the Color tab (Whole video).</p>
+    <div class="row"><strong>${esc(lookName(S.edl.look))}</strong> · ${Math.round((S.edl.strength ?? 1) * 100)}% <button onclick="document.getElementById('pane').dataset.scope='video';tab('color')">Edit →</button></div>
+    <h3>Music under the exhaust</h3>
+    <label class="row"><input type="checkbox" ${m.enabled ? 'checked' : ''} onchange="vid({music:{enabled:this.checked}})"> Add music</label>
+    ${m.enabled ? `<div class="row" style="margin-top:6px">Track <select onchange="vid({music:{track:this.value||null}})"><option value="">Random from your music folder</option>${S.music_tracks.map(t => `<option ${m.track === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
+    <div class="sl"><span>Volume</span><input type="range" min="-30" max="-4" step="1" value="${m.volume_db ?? -16}" onchange="vid({music:{volume_db:+this.value}})"><span>${m.volume_db ?? -16} dB</span></div>
+    <label class="row"><input type="checkbox" ${m.duck !== false ? 'checked' : ''} onchange="vid({music:{duck:this.checked}})"> Dip the music when the engine gets loud</label>
+    ${S.music_tracks.length ? '' : '<p class="meta">Your music folder is empty: put tracks in the "music" folder.</p>'}` : ''}
+    <h3>Fade from / to black</h3>
+    <div class="sl"><span>Fade in</span><input type="range" min="0" max="3" step="0.1" value="${f.in || 0}" onchange="vid({fades:{in:+this.value}})"><span>${(f.in || 0).toFixed(1)}s</span></div>
+    <div class="sl"><span>Fade out</span><input type="range" min="0" max="3" step="0.1" value="${f.out || 0}" onchange="vid({fades:{out:+this.value}})"><span>${(f.out || 0).toFixed(1)}s</span></div>
+    <h3>Format</h3>
+    <div class="row">${[['vertical', 'Vertical 9:16'], ['horizontal', 'Horizontal 16:9'], ['original', 'Original']].map(([k, l]) => `<button class="${S.edl.layout === k ? 'sel' : ''}" onclick="vid({layout:'${k}'})">${l}</button>`).join('')}</div>
+    <p class="meta">Shorts should stay vertical; long videos horizontal.</p>`;
+}
+
+function renderText(p) {
+  const h = S.edl.hook || {};
+  const texts = S.edl.texts || [];
+  p.innerHTML = `
+    <h3>Hook (first seconds)</h3>
+    <label class="row"><input type="checkbox" ${h.show !== false ? 'checked' : ''} onchange="vid({hook:{show:this.checked}})"> Show the hook on the video</label>
+    <textarea id="hooktxt" rows="2" style="width:100%;margin-top:6px">${esc(h.text)}</textarea>
+    <div class="row" style="margin-top:4px"><button onclick="vid({hook:{text:document.getElementById('hooktxt').value}})">Save hook</button></div>
+    ${S.hook_options.length ? `<div class="meta" style="margin-top:6px">Suggestions:</div>${S.hook_options.map(o => `<button style="display:block;width:100%;text-align:left;margin:3px 0" onclick='vid({hook:{text:${JSON.stringify(o)}}})'>${esc(o)}</button>`).join('')}` : ''}
+    <div class="row" style="margin-top:6px">Position ${['top', 'middle', 'bottom'].map(k => `<button class="${(h.position || 'top') === k ? 'sel' : ''}" onclick="vid({hook:{position:'${k}'}})">${k}</button>`).join('')}</div>
+    <div class="sl"><span>Size</span><input type="range" min="0.6" max="1.5" step="0.05" value="${h.size ?? 1}" onchange="vid({hook:{size:+this.value}})"><span>${Math.round((h.size ?? 1) * 100)}%</span></div>
+    <div class="sl"><span>Stays for</span><input type="range" min="1" max="8" step="0.2" value="${h.duration ?? 2.8}" onchange="vid({hook:{duration:+this.value}})"><span>${(h.duration ?? 2.8).toFixed(1)}s</span></div>
+    <h3>Extra text</h3>
+    ${texts.map((t, k) => `<div class="panel" style="background:var(--card2);margin:6px 0;padding:8px">
+      <input type="text" value="${esc(t.text)}" style="width:100%" onchange="setText(${k},{text:this.value})">
+      <div class="row" style="margin-top:4px">From <input type="number" step="0.1" value="${t.start}" onchange="setText(${k},{start:+this.value})"> to <input type="number" step="0.1" value="${t.end}" onchange="setText(${k},{end:+this.value})"> s</div>
+      <div class="row" style="margin-top:4px">${['top', 'middle', 'bottom'].map(pz => `<button class="${t.position === pz ? 'sel' : ''}" onclick="setText(${k},{position:'${pz}'})">${pz}</button>`).join('')}
+        <button class="danger" onclick="delText(${k})">Remove</button></div></div>`).join('')}
+    <button onclick="addText()">+ Add text at playhead</button>
+    <p class="meta">Same elegant font and soft fade as the hook. Texts never leave the screen.</p>`;
+}
+function setText(k, f) { const t = JSON.parse(JSON.stringify(S.edl.texts || [])); t[k] = {...t[k], ...f}; vid({texts: t}); }
+function delText(k) { const t = JSON.parse(JSON.stringify(S.edl.texts || [])); t.splice(k, 1); vid({texts: t}); }
+function addText() { const t = JSON.parse(JSON.stringify(S.edl.texts || [])); const s = +(v.currentTime || 0).toFixed(1); t.push({text: 'Your text', start: s, end: +(s + 3).toFixed(1), position: 'bottom', size: 0.8}); vid({texts: t}); }
+async function thumbHere() { await api('/edl/' + CID + '/thumbframe', {t: v.currentTime || 0}); alert('Thumbnail updated from this frame (see the dashboard).'); }
+
+// ---- library (add clip)
+let LIB = [], pick = null, pickIn = null, pickOut = null, stripSec = 4;
+async function openLib() { document.getElementById('lib').style.display = 'flex'; LIB = await api('/library'); backToList(); }
+function closeLib() { document.getElementById('lib').style.display = 'none'; }
+function backToList() {
+  document.getElementById('picker').style.display = 'none'; document.getElementById('srclist').style.display = 'grid';
+  document.getElementById('srclist').innerHTML = LIB.map(s => `<button onclick="pickSrc(${s.id})"><img loading="lazy" src="/api/source/${s.id}/frame.jpg?t=${s.best[0] ?? s.duration / 2}&w=320"><strong>${esc(s.name)}</strong><br><span class="meta">${esc((s.captured || '').slice(0, 10))} · ${fmt(s.duration)}${s.origin === 'upload' ? ' · upload' : ''}</span></button>`).join('');
+}
+function pickSrc(id) { pick = LIB.find(s => s.id === id); pickIn = pickOut = null; document.getElementById('srclist').style.display = 'none'; document.getElementById('picker').style.display = 'block'; document.getElementById('pickName').textContent = pick.name; drawStrip(); }
+function stripStep(s) { stripSec = s; drawStrip(); }
+function drawStrip() {
+  const st = document.getElementById('strip'); const n = Math.min(400, Math.floor(pick.duration / stripSec));
+  const center = pickIn ?? (pick.best[0] ?? 0); const start = stripSec < 4 ? Math.max(0, center - 40 * stripSec) : 0;
+  let h = '';
+  for (let k = 0; k <= n; k++) { const t = +(start + k * stripSec).toFixed(1); if (t > pick.duration) break;
+    const cls = pickIn !== null && Math.abs(t - pickIn) < stripSec / 2 ? 'in' : pickOut !== null && Math.abs(t - pickOut) < stripSec / 2 ? 'out' : (pickIn !== null && pickOut !== null && t > pickIn && t < pickOut ? 'mid' : '');
+    const best = pick.best.some(b => Math.abs(b - t) < stripSec) ? ' best' : '';
+    h += `<img loading="lazy" class="${cls}${best}" title="${fmt(t)}" src="/api/source/${pick.id}/frame.jpg?t=${t}&w=160" onclick="stripClick(${t})">`; }
+  st.innerHTML = h; syncPick();
+}
+function stripClick(t) { if (pickIn === null || (pickOut !== null)) { pickIn = t; pickOut = null; } else if (t > pickIn) { pickOut = t; } else { pickIn = t; } drawStrip(); const pp = document.getElementById('pickPrev'); pp.src = `/api/source/${pick.id}/frame.jpg?t=${t}&w=480`; pp.style.display = 'block'; }
+function syncPick() { document.getElementById('pin').value = pickIn ?? ''; document.getElementById('pout').value = pickOut ?? ''; document.getElementById('plen').textContent = pickIn !== null && pickOut !== null ? (pickOut - pickIn).toFixed(1) + ' s' : ''; }
+document.getElementById('pin').onchange = e => { pickIn = +e.target.value; drawStrip(); };
+document.getElementById('pout').onchange = e => { pickOut = +e.target.value; drawStrip(); };
+async function insertPicked() {
+  if (pickIn === null || pickOut === null || pickOut - pickIn < 0.5) { alert('Pick a start and an end (at least 0.5 s)'); return; }
+  const idx = sel ? S.edl.clips.findIndex(c => c.id === sel) + 1 : S.edl.clips.length;
+  closeLib(); await op({op: 'insert', source_id: pick.id, t_in: pickIn, t_out: pickOut, index: idx});
+}
+
+// ---- keyboard
+document.addEventListener('keydown', e => {
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); op({op: e.shiftKey ? 'redo' : 'undo'}); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); op({op: 'redo'}); return; }
+  if (e.key === ' ') { e.preventDefault(); v.paused ? v.play() : v.pause(); }
+  else if (e.key === 'ArrowLeft') nudge(e.shiftKey ? -1 : -1 / 30);
+  else if (e.key === 'ArrowRight') nudge(e.shiftKey ? 1 : 1 / 30);
+  else if (e.key.toLowerCase() === 's') splitHere();
+  else if (e.key.toLowerCase() === 'd') selDo('duplicate');
+  else if (e.key === 'Delete' || e.key === 'Backspace') selDo('delete');
+  else if (e.key.toLowerCase() === 'a') openLib();
+});
+window.addEventListener('resize', () => S && render());
+load().then(() => { if (!S.preview.state || S.preview.state === 'error') preview(); else poll(); });
+</script>
+</body>
+</html>
