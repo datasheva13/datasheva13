@@ -70,6 +70,24 @@ Click **Approve**, then post:
 ```
 It writes the **Moody** look from your 3 reference videos (75%) with 8 sampled **ScramblerPOV** videos as a light influence (25%). Put a vibrant reference link in `VIBRANT_REFERENCES` at the top of `tools\analyze_refs.py` to build the **Vibrant** look from it too. Links and weights are all at the top of that file. It measures them (contrast, black level, tint, saturation, shot length) and writes `presets\reference_look.yaml`. To use it, set `style: preset: presets/reference_look.yaml` in `config.yaml`. Compare the result in the dashboard. Every number in the preset is readable and tweakable. The rule: subtle. If it looks "edited", lower it.
 
+## Timeline editor (✂ Edit on any video)
+Every video, whether made by the app or uploaded by you, is a list of clips you can change without losing anything:
+- **Split** (S), **delete** (Del), **duplicate** (D), **drag to reorder**, **drag edges to trim**, **add clips** from any ride or upload (A). **Undo/redo** (Ctrl+Z / Ctrl+Y) and **Revert to original**.
+- **Color:** a look per clip or for the whole video, strength, fine-tune sliders (exposure, contrast, highlights, shadows, saturation, warmth, tint, bike clarity, grain, vignette) with live preview. Also **Copy to all clips**, **Match previous clip** and **Save as my look**.
+- **Per clip:** speed (1–2×), transition into it (cut / dissolve / dip to black), volume, fades, exhaust boost, and vertical framing (blur fill, or full-screen crop with position and zoom).
+- **Text:** hook text, position, size and how long it stays, plus extra timed text (e.g. "Day 3").
+- **Use playhead frame as thumbnail.** **Update preview** renders a quick 540p version; **Final render** makes the 4K and platform files.
+
+## Learns from your choices
+The app records what you approve, reject, trim, recolor and write (on your computer only) and gradually:
+- picks moments like the ones you approve (after ~20 approve/reject decisions);
+- makes shorts the length you usually approve;
+- pre-trims new shorts the way you usually trim them (undo-able in the editor);
+- picks the look, strength and sliders you choose for similar footage;
+- gives Claude your picked or written hooks and words as style examples.
+
+See the **LEARNED** section of the dashboard. Each habit has a switch, and there's a **Reset learning** button.
+
 ## DJI Osmo Action 6
 - **Import:** insert the camera's microSD card (or plug in the camera) and press **Import SD card** in the dashboard. New videos are copied (the card is never changed) and analyzed. The daily run also checks for a card.
 - **Colour:** shoot in **D-Log M**. For the most accurate colour, download DJI's official "OSMO Action 6 D-LogM to Rec.709" LUT from dji.com/lut and save it as `presets\cameras\dji_dlogm.cube`. Without it, a built-in approximation is used. If you shoot DJI's normal colour instead, set `cameras: dji_profile: standard` in `config.yaml`.

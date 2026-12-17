@@ -120,7 +120,13 @@ def do_op(clip_id: int, body: Op):
     except StopIteration:
         raise HTTPException(404, "clip not found")
     p.save_edl(clip_id, new)
-    p.log_decision("edit", clip_id, op=o, clip=body.clip, fields=body.fields, t=body.t, t_in=body.t_in, t_out=body.t_out)
+    extra = {}
+    if o == "trim":                                   # remember how much was trimmed, and where
+        idx = next((k for k, c in enumerate(edl["clips"]) if c["id"] == body.clip), None)
+        old = edl["clips"][idx] if idx is not None else {}
+        extra = {"index": idx, "n_clips": len(edl["clips"]), "old_in": old.get("in"), "old_out": old.get("out")}
+    p.log_decision("edit", clip_id, op=o, clip=body.clip, fields=body.fields, t=body.t, t_in=body.t_in,
+                   t_out=body.t_out, **extra)
     return _state(clip_id)
 
 

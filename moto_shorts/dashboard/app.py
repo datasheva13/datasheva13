@@ -108,7 +108,8 @@ def index(request: Request):
     return templates.TemplateResponse(request, "index.html", {
         "review": review, "posted": posted, "status": pipe.status(), "jobs": _jobs,
         "handoff_dir": str(cfg.path("paths", "handoff_dir")), "keep_days": POSTED_KEEP_DAYS,
-        "yt_mode": cfg["youtube"].get("mode", "manual"), "looks": LOOKS, "look_labels": LABELS, "now": local_time(datetime.now(timezone.utc).isoformat())})
+        "yt_mode": cfg["youtube"].get("mode", "manual"), "looks": LOOKS, "look_labels": LABELS,
+        "learned": _learned(), "n_decisions": len(pipe.db.decisions()), "now": local_time(datetime.now(timezone.utc).isoformat())})
 
 
 @app.get("/media/{clip_id}/{what}")
@@ -292,6 +293,25 @@ def upload(kind: str, bg: BackgroundTasks, file: UploadFile = File(...)):
         shutil.copyfileobj(file.file, fh, length=16 * 1024 * 1024)
     bg.add_task(_run, 0, f"processing your {kind} upload", pipe.add_upload, dest, kind)
     return RedirectResponse("/", status_code=303)
+
+
+def _learned() -> list[dict]:
+    try:
+        return pipe.learner.insights()
+    except Exception as e:                           # never break the dashboard over the panel
+        return [{"habit": "rerank", "title": "Learning", "ready": False, "enabled": True, "text": f"(unavailable: {e})"}]
+
+
+@app.post("/learning/toggle")
+def learning_toggle(habit: str = Form(...), on: str = Form("")):
+    pipe.learner.set_enabled(habit, bool(on))
+    return RedirectResponse("/#learned", status_code=303)
+
+
+@app.post("/learning/reset")
+def learning_reset():
+    pipe.learner.reset()
+    return RedirectResponse("/#learned", status_code=303)
 
 
 @app.post("/import-card")

@@ -58,6 +58,8 @@ class Pipeline:
         self.db = DB(cfg.work_dir / "moto_shorts.db")
         self.grade = Grade.load(cfg.path("style", "preset"))
         self.status_file = cfg.work_dir / "status.json"
+        from .learn import Learner
+        self.learner = Learner(self.db)
 
     # ------------------------------------------------------------------ status
     def set_status(self, **kv) -> None:
@@ -219,7 +221,12 @@ class Pipeline:
 
     def pick_shorts(self, k: int) -> list[int]:
         d = self.cfg["daily"]
-        cands, onsets = self._free_candidates(int(d["short_min_seconds"]), int(d["short_max_seconds"]), loop=True)
+        lo, hi = int(d["short_min_seconds"]), int(d["short_max_seconds"])
+        L = self.learner.preferred_length()                # learned: the length you approve most
+        if L:
+            lo, hi = max(8, int(L - 3)), max(int(L + 3), 11)
+        cands, onsets = self._free_candidates(lo, hi, loop=True)
+        cands = self.learner.rerank(cands)                 # learned: moments like the ones you approve
         picks = select(cands, k, self.db.recent_embeddings(), onsets=onsets)
         ids = []
         for c in picks:
@@ -234,6 +241,7 @@ class Pipeline:
             cid = self.db.add_clip("short", c.source_id, start, end - start, c.score, c.embedding)
             self.db.update_clip(cid, loop_split=c.split)
             self.get_edl(cid)                       # creates the editable clip list
+            self._apply_trim_habit(cid)
             ids.append(cid)
             log(f"picked short: source {c.source_id} {start:.1f}-{end:.1f}s, opens at {c.split or start:.1f}s "
                 f"(score {c.score:.2f})")
@@ -259,7 +267,8 @@ class Pipeline:
 
     def _history(self) -> dict:
         return {"hooks": self.db.history("hook"), "titles": self.db.history("title"),
-                "words_used": self.db.posted_words() + self.db.history("thumb_word", 30)}
+                "words_used": self.db.posted_words() + self.db.history("thumb_word", 30),
+                **self.learner.caption_examples()}
 
     def captions_for(self, frames: list[Path], stats: dict, kind: str) -> CaptionSet:
         if not _has_api_key():
@@ -378,6 +387,19 @@ class Pipeline:
             edl = tl.remove_range(edl, float(a), float(b))
         return edl
 
+    def _apply_trim_habit(self, clip_id: int) -> None:
+        """Learned: trim new shorts the way you usually do (saved as an edit you can undo)."""
+        th = self.learner.trim_habit()
+        if not th:
+            return
+        edl = self.get_edl(clip_id)
+        first, last = edl["clips"][0], edl["clips"][-1]
+        if th.get("start") and tl.clip_len(first) - th["start"] > 2:
+            edl = tl.trim_clip(edl, first["id"], t_in=first["in"] + th["start"])
+        if th.get("end") and tl.clip_len(last) - th["end"] > 2:
+            edl = tl.trim_clip(edl, last["id"], t_out=last["out"] - th["end"])
+        self.save_edl(clip_id, edl)
+
     def get_edl(self, clip_id: int) -> dict:
         clip = self.db.clip(clip_id)
         if clip["edl"]:
@@ -486,6 +508,14 @@ class Pipeline:
             self._ensure_auto_look(clip_id)
             clip = self.db.clip(clip_id)
             edl = self.get_edl(clip_id)
+            if not preview and not clip["look"] and not edl.get("learned_look") and clip["origin"] == "auto":
+                try:                                     # learned: the look you'd pick for footage like this
+                    lk = self.learner.look_for(self.clip_features(clip_id))
+                except Exception:
+                    lk = None
+                if lk:
+                    edl.update(look=lk["look"], strength=lk["strength"], adjust=lk["adjust"], learned_look=True)
+                    self.db.update_clip(clip_id, look_auto=lk["look"])
             if not edl.get("look"):
                 edl["look"] = clip["look"] or clip["look_auto"] or "moody"
             settings = RenderSettings.from_config(self.cfg)

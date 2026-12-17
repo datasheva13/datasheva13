@@ -144,6 +144,13 @@ def generate_captions(cfg, frames: list[Path], stats: dict, kind: str = "short",
             f"Hooks already used (never repeat or paraphrase): {json.dumps(history.get('hooks', [])[:40])}\n"
             f"Titles already used (don't repeat): {json.dumps(history.get('titles', [])[:25])}\n"
             f"Thumbnail words already used (never use): {json.dumps(history.get('words_used', [])[:80])}")
+    if history.get("liked_hooks"):
+        text += ("\nHooks I picked or wrote myself - match this voice (don't copy them): "
+                 + json.dumps(history["liked_hooks"]))
+    if history.get("skipped_hooks"):
+        text += "\nSuggestions I skipped - less like these: " + json.dumps(history["skipped_hooks"])
+    if history.get("liked_words"):
+        text += "\nThumbnail words I chose before - same feel, new words: " + json.dumps(history["liked_words"])
     content = [_img_block(p) for p in frames[:4] if p.exists()] + [{"type": "text", "text": text}]
 
     client = anthropic.Anthropic()

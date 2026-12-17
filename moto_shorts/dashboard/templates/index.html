@@ -66,7 +66,7 @@
 <header>
   <div class="row" style="gap:22px">
     <h1>MOTO SHORTS</h1>
-    <nav><a href="#review">REVIEW ({{ review|length }})</a><a href="#posted">POSTED ({{ posted|length }})</a><a href="#upload">UPLOAD</a></nav>
+    <nav><a href="#review">REVIEW ({{ review|length }})</a><a href="#posted">POSTED ({{ posted|length }})</a><a href="#upload">UPLOAD</a><a href="#learned">LEARNED</a></nav>
   </div>
   <div class="row meta">
     {% if status.last_run_finished %}Last run: {{ status.last_run_finished|local }}{% endif %}
@@ -264,6 +264,24 @@
   </form>
 </div>
 <p class="meta" style="margin:8px 24px">Large files take a moment to upload. The result appears under “To review”.</p>
+
+<h2 id="learned">What I've learned from your choices</h2>
+<div class="uploads" style="grid-template-columns:1fr">
+  <div style="background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px">
+    <p class="meta" style="margin-top:0">Everything stays on your computer. {{ n_decisions }} choices recorded so far (approvals, rejections, edits, looks, hooks, words).</p>
+    {% for l in learned %}
+    <form method="post" action="/learning/toggle" class="row" style="justify-content:space-between;border-top:1px solid var(--line);padding:10px 0">
+      <div style="flex:1;min-width:260px"><strong>{{ l.title }}</strong> {% if l.ready %}<span class="pill" style="color:var(--ok)">active</span>{% else %}<span class="pill">learning</span>{% endif %}<br>
+        <span class="meta">{{ l.text }}</span></div>
+      <input type="hidden" name="habit" value="{{ l.habit }}">
+      <label style="text-transform:none;margin:0"><input type="checkbox" name="on" value="1" {{ 'checked' if l.enabled }} onchange="this.form.submit()"> use it</label>
+    </form>
+    {% endfor %}
+    <form method="post" action="/learning/reset" onsubmit="return confirm('Forget everything learned from your choices?')" style="margin-top:10px">
+      <button class="danger">Reset learning</button>
+    </form>
+  </div>
+</div>
 </main>
 <script>
 function upMode(r) { document.getElementById('upform').action = '/upload/' + r.value; }

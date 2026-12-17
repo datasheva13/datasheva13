@@ -487,3 +487,48 @@ def test_pre_lut_is_applied_first(tmp_path):
     lut = write_cube_lut(Grade(strength=0), tmp_path / "id.cube", size=5)
     chain = filter_chain(Grade(pre_lut=str(lut), lut=None))
     assert chain.index("lut3d") < chain.index("curves")
+
+
+# ---------------------------------------------------------------- learning from choices
+def _learner(tmp_path):
+    from moto_shorts.learn import Learner
+    db = DB(tmp_path / "l.db")
+    return db, Learner(db)
+
+
+def test_learner_reranks_toward_approved(tmp_path):
+    db, L = _learner(tmp_path)
+    rng = np.random.default_rng(1)
+    for _ in range(30):                                  # you approve loud clips, reject quiet ones
+        db.add_decision("approve", None, {}, {"kind": "short", "exhaust_intensity_0to1": float(rng.uniform(0.6, 0.9)),
+                                              "scenery_0to1": float(rng.uniform(0.2, 0.8)), "duration": 15})
+        db.add_decision("reject", None, {}, {"kind": "short", "exhaust_intensity_0to1": float(rng.uniform(0.1, 0.4)),
+                                             "scenery_0to1": float(rng.uniform(0.2, 0.8)), "duration": 15})
+    e = np.ones(4) / 2
+    loud = Candidate(1, 0, 15, 0.5, 0.8, 0.5, e)
+    quiet = Candidate(1, 30, 15, 0.5, 0.2, 0.5, e)
+    L.rerank([loud, quiet])
+    assert loud.score > quiet.score
+    L.set_enabled("rerank", False)
+    a = Candidate(1, 0, 15, 0.5, 0.8, 0.5, e)
+    L.rerank([a])
+    assert a.score == 0.5
+
+
+def test_learner_length_trim_look_captions(tmp_path):
+    db, L = _learner(tmp_path)
+    for d in (13, 14, 14, 15, 13, 14, 16, 14):
+        db.add_decision("approve", None, {}, {"kind": "short", "duration": d})
+    assert L.preferred_length() == pytest.approx(14)
+    for _ in range(6):
+        db.add_decision("edit", None, {"op": "trim", "index": 0, "n_clips": 2, "t_in": 11.5, "old_in": 10.0}, {"kind": "short"})
+    assert L.trim_habit() == {"start": 1.5}
+    for sat, look in [(0.6, "golden")] * 4 + [(0.15, "cold_steel")] * 4:
+        db.add_decision("look", None, {"look": look, "strength": 0.8}, {"saturation": sat, "warmth": sat / 4, "brightness": 0.5})
+    assert L.look_for({"saturation": 0.58, "warmth": 0.15, "brightness": 0.5})["look"] == "golden"
+    assert L.look_for({"saturation": 0.12, "warmth": 0.03, "brightness": 0.5})["look"] == "cold_steel"
+    db.add_decision("hook", None, {"hook": "I ride so I don't have to talk.", "typed": True}, {})
+    assert "I ride so I don't have to talk." in L.caption_examples()["liked_hooks"]
+    assert len(L.insights()) == 5
+    L.reset()
+    assert L.preferred_length() is None

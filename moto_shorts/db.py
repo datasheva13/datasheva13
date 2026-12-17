@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS sources (
   error TEXT,
   added_at TEXT
 );
+CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS decisions (
   id INTEGER PRIMARY KEY,
   at TEXT,
@@ -235,6 +236,19 @@ class DB:
             q += " WHERE kind=?"
             args.append(kind)
         return self.conn.execute(q + " ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
+
+    def get_pref(self, key: str, default: str | None = None) -> str | None:
+        r = self.conn.execute("SELECT value FROM prefs WHERE key=?", (key,)).fetchone()
+        return r["value"] if r else default
+
+    def set_pref(self, key: str, value: str) -> None:
+        self.conn.execute("INSERT INTO prefs (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (key, value))
+        self.conn.commit()
+
+    def clear_decisions(self) -> None:
+        self.conn.execute("DELETE FROM decisions")
+        self.conn.commit()
 
     def delete_clip_row(self, cid: int) -> None:
         self.conn.execute("DELETE FROM clips WHERE id=?", (cid,))
