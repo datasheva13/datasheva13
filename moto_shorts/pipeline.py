@@ -25,6 +25,7 @@ from .edit.grade import Grade
 from .edit.loopcut import best_loop_pair
 from .edit import timeline as tl
 from .edit.adjust import apply_adjustments
+from .edit.cameras import apply_profile, detect_camera, profile_for
 from .edit.looks import auto_look, load_look
 from .edit.render import (RenderSettings, Segment, apply_cuts, normalization_for, render_instagram_rotated,
                           render_long, render_original, render_preview, render_short, render_social)
@@ -74,6 +75,14 @@ class Pipeline:
     def ingest(self) -> int:
         raw = self.cfg.sub("raw")
         added = 0
+        if (self.cfg.get("ingest", {}) or {}).get("sd_card", True):
+            try:
+                from .ingest.sdcard import import_from_cards
+                n = import_from_cards(self.cfg.path("paths", "inbox_dir"), self.db.imported_before, log)
+                if n:
+                    log(f"SD card: {n} new video(s) copied")
+            except Exception as e:
+                log(f"SD card import skipped: {e}")
         for f in inbox_files(self.cfg.path("paths", "inbox_dir")):
             key = f"local:{f.name}:{f.stat().st_size}"
             if self.db.has_source(key):
@@ -414,11 +423,25 @@ class Pipeline:
         self.save_edl(clip_id, hist[0])
         return hist[0]
 
+    def camera_profile(self, source_id: int) -> str:
+        s = self.db.source(source_id)
+        cam = s["camera"]
+        if not cam:
+            try:
+                cam = detect_camera(self.ensure_local(source_id))
+            except Exception:
+                cam = "other"
+            self.db.update_source(source_id, camera=cam)
+        if s["origin"] == "upload" and cam == "other":
+            return "standard"
+        return profile_for(cam, self.cfg)
+
     def clip_grade(self, edl: dict, c: dict) -> Grade:
-        """Grade for one clip: its own look/adjustments, else the video's."""
+        """Grade for one clip: camera profile, then its own look/adjustments (else the video's)."""
         look = c.get("look") or edl.get("look") or "moody"
         strength = c.get("strength") if c.get("strength") is not None else edl.get("strength", 1.0)
         g = load_look(look, self.cfg).with_strength(float(strength if strength is not None else 1.0))
+        g = apply_profile(g, c.get("camera_profile") or self.camera_profile(c["source_id"]), self.cfg)
         adj = {**(edl.get("adjust") or {}), **(c.get("adjust") or {})}
         return apply_adjustments(g, adj) if adj else g
 

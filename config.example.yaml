@@ -15,6 +15,14 @@ gopro:
   only_videos_newer_than_days: 0   # 0 = whole library (old footage is used too)
   max_pages: 40                 # 50 videos per page
 
+ingest:
+  sd_card: true                 # copy new videos from an inserted camera SD card into the inbox
+
+cameras:                        # colour profile per camera (see moto_shorts/edit/cameras.py)
+  gopro_profile: gopro_flat
+  dji_profile: dji_dlogm        # dji_dlogm (D-Log M) | standard (DJI "Normal" colour)
+  other_profile: standard       # phones / already-edited footage
+
 daily:
   shorts_per_day: 2
   short_min_seconds: 10

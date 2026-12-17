@@ -33,6 +33,7 @@ class Grade:
     normalize_white_balance: bool = True
     target_luma: float = 0.43
     max_exposure_ev: float = 0.6
+    pre_lut: str | None = None       # camera conversion LUT (e.g. DJI D-Log M -> Rec.709), applied first
     exposure_ev: float = 0.0         # manual exposure (fine-tune slider), on top of auto-normalization
     bike_clarity: float = 0.6        # lift + crisp detail in the bottom of the frame (chin-mount bike view)
     name: str = "channel_look"
@@ -131,6 +132,11 @@ def filter_chain(grade: Grade, norm: ClipNormalization | None = None, width: int
     ev = norm.exposure_ev + float(getattr(grade, "exposure_ev", 0.0) or 0.0)
     if abs(ev) > 0.01:
         f.append(f"exposure=exposure={ev:.3f}")
+
+    # 1b. camera conversion LUT (log footage -> normal) before any creative work
+    if grade.pre_lut and Path(grade.pre_lut).exists():
+        pl = str(Path(grade.pre_lut).resolve()).replace("\\", "/").replace(":", "\\:")
+        f.append(f"lut3d=file='{pl}'")
 
     # 2. Flat -> 709 base
     f.append(f"eq=contrast={_lerp(1, grade.base_contrast, s):.4f}:saturation={_lerp(1, grade.base_saturation, s):.4f}")

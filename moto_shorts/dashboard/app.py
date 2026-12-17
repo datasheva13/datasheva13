@@ -294,6 +294,16 @@ def upload(kind: str, bg: BackgroundTasks, file: UploadFile = File(...)):
     return RedirectResponse("/", status_code=303)
 
 
+@app.post("/import-card")
+def import_card(bg: BackgroundTasks):
+    """Copy new videos from an inserted SD card and analyze them (no shorts are made)."""
+    def job():
+        pipe.ingest()
+        pipe.analyze_pending()
+    bg.add_task(_run, 0, "importing from SD card", job)
+    return RedirectResponse("/", status_code=303)
+
+
 @app.post("/run-now")
 def run_now(bg: BackgroundTasks):
     bg.add_task(_run, 0, "daily run", pipe.daily)

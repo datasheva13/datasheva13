@@ -71,6 +71,7 @@
   <div class="row meta">
     {% if status.last_run_finished %}Last run: {{ status.last_run_finished|local }}{% endif %}
     {% for id, j in jobs.items() %}<span class="pill job">⏳ {{ j }}</span>{% endfor %}
+    <form method="post" action="/import-card"><button title="Copy new videos from an inserted camera card">Import SD card</button></form>
     <form method="post" action="/run-now"><button>Run now</button></form>
     <a class="btn" href="/long">Build long video</a>
   </div>

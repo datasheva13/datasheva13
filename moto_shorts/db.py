@@ -119,7 +119,7 @@ class DB:
                       "base_path": "TEXT", "preview_path": "TEXT", "base_preview_path": "TEXT",
                       "edl": "TEXT", "edl_history": "TEXT", "edl_redo": "TEXT"},
             "sources": {"bike_check": "TEXT", "usable": "INTEGER DEFAULT 1", "origin": "TEXT DEFAULT 'auto'",
-                        "lat": "REAL", "lon": "REAL", "gps_checked": "INTEGER DEFAULT 0"},
+                        "lat": "REAL", "lon": "REAL", "gps_checked": "INTEGER DEFAULT 0", "camera": "TEXT"},
         }
         for table, cols in wanted.items():
             have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
@@ -140,6 +140,9 @@ class DB:
         if cur.lastrowid and cur.rowcount:
             return cur.lastrowid
         return self.conn.execute("SELECT id FROM sources WHERE gopro_id=?", (gopro_id,)).fetchone()["id"]
+
+    def imported_before(self, name: str, size: int) -> bool:
+        return self.conn.execute("SELECT 1 FROM sources WHERE gopro_id=?", (f"local:{name}:{size}",)).fetchone() is not None
 
     def has_source(self, gopro_id: str) -> bool:
         return self.conn.execute("SELECT 1 FROM sources WHERE gopro_id=?", (gopro_id,)).fetchone() is not None

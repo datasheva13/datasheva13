@@ -454,3 +454,36 @@ def test_editor_api_ops(tmp_path, monkeypatch):
     st = client.post(f"/api/edl/{cid}/op", json={"op": "video", "fields": {"hook": {"text": "Hi", "position": "bottom"}}}).json()
     assert st["edl"]["hook"]["position"] == "bottom" and p.db.clip(cid)["hook"] == "Hi"
     assert len(p.db.decisions("edit")) >= 4
+
+
+# ---------------------------------------------------------------- cameras / SD card
+def test_sd_import_copies_once(tmp_path):
+    from moto_shorts.ingest.sdcard import import_from_cards
+    card = tmp_path / "card"
+    (card / "DCIM" / "DJI_001").mkdir(parents=True)
+    (card / "DCIM" / "DJI_001" / "DJI_20261201_0001_D.MP4").write_bytes(b"x" * 1000)
+    (card / "DCIM" / "DJI_001" / "notes.txt").write_text("skip me")
+    inbox = tmp_path / "inbox"
+    seen = set()
+    assert import_from_cards(inbox, lambda n, s: (n, s) in seen, roots=[card]) == 1
+    seen.add(("DJI_20261201_0001_D.MP4", 1000))
+    (inbox / "DJI_20261201_0001_D.MP4").unlink()            # moved on by the pipeline
+    assert import_from_cards(inbox, lambda n, s: (n, s) in seen, roots=[card]) == 0
+
+
+def test_camera_profiles(tmp_path):
+    from moto_shorts.config import load_config
+    from moto_shorts.edit.cameras import apply_profile, detect_camera
+    cfg = load_config(Path(__file__).resolve().parent.parent / "config.example.yaml")
+    dji = _mk(tmp_path, "DJI_20261201_0001_D.MP4", d=1)
+    assert detect_camera(dji) == "dji"
+    g = Grade()
+    assert apply_profile(g, "dji_dlogm", cfg).base_contrast > g.base_contrast
+    assert apply_profile(g, "standard", cfg).base_contrast < g.base_contrast
+    assert apply_profile(g, "gopro_flat", cfg) is g
+
+
+def test_pre_lut_is_applied_first(tmp_path):
+    lut = write_cube_lut(Grade(strength=0), tmp_path / "id.cube", size=5)
+    chain = filter_chain(Grade(pre_lut=str(lut), lut=None))
+    assert chain.index("lut3d") < chain.index("curves")

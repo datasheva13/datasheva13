@@ -70,6 +70,11 @@ Click **Approve**, then post:
 ```
 It writes the **Moody** look from your 3 reference videos (75%) with 8 sampled **ScramblerPOV** videos as a light influence (25%). Put a vibrant reference link in `VIBRANT_REFERENCES` at the top of `tools\analyze_refs.py` to build the **Vibrant** look from it too. Links and weights are all at the top of that file. It measures them (contrast, black level, tint, saturation, shot length) and writes `presets\reference_look.yaml`. To use it, set `style: preset: presets/reference_look.yaml` in `config.yaml`. Compare the result in the dashboard. Every number in the preset is readable and tweakable. The rule: subtle. If it looks "edited", lower it.
 
+## DJI Osmo Action 6
+- **Import:** insert the camera's microSD card (or plug in the camera) and press **Import SD card** in the dashboard. New videos are copied (the card is never changed) and analyzed. The daily run also checks for a card.
+- **Colour:** shoot in **D-Log M**. For the most accurate colour, download DJI's official "OSMO Action 6 D-LogM to Rec.709" LUT from dji.com/lut and save it as `presets\cameras\dji_dlogm.cube`. Without it, a built-in approximation is used. If you shoot DJI's normal colour instead, set `cameras: dji_profile: standard` in `config.yaml`.
+- The DJI has no built-in GPS, so speed/climb scoring is skipped and long videos are grouped by date only.
+
 ## Useful commands
 | Command | What it does |
 |---|---|
