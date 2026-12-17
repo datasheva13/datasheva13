@@ -366,3 +366,57 @@ def test_grade_blend_endpoints():
     a, b = Grade(saturation=0.8), Grade(saturation=1.2)
     assert a.blend(b, 0).saturation == pytest.approx(0.8) and a.blend(b, 1).saturation == pytest.approx(1.2)
     assert a.blend(b, 0.5).curve_master[0][1] == pytest.approx(a.curve_master[0][1])
+
+
+# ---------------------------------------------------------------- edit lists (timeline)
+def _edl3():
+    from moto_shorts.edit import timeline as tl
+    return tl, tl.make_edl("vertical", [tl.make_clip(1, 0, 4), tl.make_clip(1, 10, 16), tl.make_clip(2, 5, 8)])
+
+
+def test_edl_split_move_delete():
+    tl, e = _edl3()
+    assert tl.total_duration(e) == pytest.approx(13)
+    e2 = tl.split_at(e, 6.0)                              # inside clip 2 (source 12.0)
+    assert len(e2["clips"]) == 4 and e2["clips"][1]["out"] == pytest.approx(12.0)
+    assert tl.total_duration(e2) == pytest.approx(13)
+    e3 = tl.move_clip(e2, e2["clips"][3]["id"], 0)
+    assert e3["clips"][0]["source_id"] == 2
+    e4 = tl.delete_clip(e3, e3["clips"][0]["id"])
+    assert tl.total_duration(e4) == pytest.approx(10)
+
+
+def test_edl_speed_and_dissolve_timing():
+    tl, e = _edl3()
+    e = tl.update_clip(e, e["clips"][1]["id"], speed=2.0)                         # 6 s -> 3 s
+    e = tl.update_clip(e, e["clips"][2]["id"], transition={"type": "dissolve", "dur": 0.5})
+    assert tl.total_duration(e) == pytest.approx(4 + 3 + 3 - 0.5)
+    i, t = tl.locate(e, 5.0)
+    assert i == 1 and t == pytest.approx(12.0)
+
+
+def test_edl_remove_range_migrates_cuts():
+    tl, e = _edl3()
+    e = tl.remove_range(e, 2.0, 6.0)
+    assert tl.total_duration(e) == pytest.approx(9)
+
+
+def test_render_edl_matches_planned_length(tmp_path):
+    from moto_shorts.edit import timeline as tl
+    from moto_shorts.edit.render import RenderSettings
+    src = _mk(tmp_path, d=12)
+    e = tl.make_edl("vertical", [tl.make_clip(1, 6, 10, speed=1.5),
+                                 tl.make_clip(1, 1, 6, look="golden", transition={"type": "dissolve", "dur": 0.4}),
+                                 tl.make_clip(1, 0, 2, framing={"mode": "crop", "x": 0.2}, transition={"type": "dip", "dur": 0.3})],
+                    texts=[{"text": "Day 3", "start": 0.5, "end": 2, "position": "bottom"}], hook={"text": "Hello"})
+    s = RenderSettings(encoder="libx264", short_size=(180, 320), bitrate_master="2M")
+    out, _ = tl.render_edl(e, tmp_path / "o.mp4", s, lambda sid: src, lambda c: Grade(), None, FONT, tmp_path / "w")
+    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                str(out)], capture_output=True, text=True).stdout)
+    assert abs(dur - tl.total_duration(e)) < 0.2
+
+
+def test_adjustments_change_grade():
+    from moto_shorts.edit.adjust import apply_adjustments
+    g = apply_adjustments(Grade(), {"warmth": 1, "exposure": 0.5, "saturation": -1, "grain": 0})
+    assert g.highlights_rgb[0] > Grade().highlights_rgb[0] and g.exposure_ev > 0 and g.saturation == 0 and g.grain == 0

@@ -21,6 +21,14 @@ CREATE TABLE IF NOT EXISTS sources (
   error TEXT,
   added_at TEXT
 );
+CREATE TABLE IF NOT EXISTS decisions (
+  id INTEGER PRIMARY KEY,
+  at TEXT,
+  kind TEXT,                          -- approve | reject | look | hook | thumb_word | edit | ...
+  clip_id INTEGER,
+  data TEXT,                          -- json: what you chose
+  features TEXT                       -- json: what the footage was like
+);
 CREATE TABLE IF NOT EXISTS clips (
   id INTEGER PRIMARY KEY,
   kind TEXT,                          -- short | long
@@ -70,7 +78,8 @@ class DB:
             "clips": {"instagram_path": "TEXT", "captions_note": "TEXT", "origin": "TEXT DEFAULT 'auto'",
                       "loop": "INTEGER DEFAULT 1", "handoff_path": "TEXT",
                       "loop_split": "REAL", "cuts": "TEXT", "look": "TEXT", "look_auto": "TEXT",
-                      "base_path": "TEXT", "preview_path": "TEXT", "base_preview_path": "TEXT"},
+                      "base_path": "TEXT", "preview_path": "TEXT", "base_preview_path": "TEXT",
+                      "edl": "TEXT", "edl_history": "TEXT", "edl_redo": "TEXT"},
             "sources": {"bike_check": "TEXT", "usable": "INTEGER DEFAULT 1", "origin": "TEXT DEFAULT 'auto'",
                         "lat": "REAL", "lon": "REAL", "gps_checked": "INTEGER DEFAULT 0"},
         }
@@ -141,7 +150,10 @@ class DB:
         """Time ranges already used: pending, posted, archived AND rejected (never suggested again)."""
         out: dict[int, list[tuple[float, float]]] = {}
         for r in self.conn.execute("SELECT * FROM clips WHERE status != 'failed'"):
-            if r["kind"] == "short" and r["source_id"] is not None:
+            if r["edl"]:
+                for c in json.loads(r["edl"]).get("clips", []):
+                    out.setdefault(c["source_id"], []).append((float(c["in"]), float(c["out"])))
+            elif r["kind"] == "short" and r["source_id"] is not None:
                 out.setdefault(r["source_id"], []).append((r["start"], r["start"] + r["duration"]))
             elif r["segments"]:
                 for seg in json.loads(r["segments"]):
@@ -170,6 +182,18 @@ class DB:
         rows = self.conn.execute("SELECT thumb_word FROM clips WHERE status IN ('posted','archived') "
                                  "AND thumb_word IS NOT NULL").fetchall()
         return [r["thumb_word"] for r in rows]
+
+    def add_decision(self, kind: str, clip_id: int | None, data: dict, features: dict) -> None:
+        self.conn.execute("INSERT INTO decisions (at, kind, clip_id, data, features) VALUES (?,?,?,?,?)",
+                          (now(), kind, clip_id, json.dumps(data), json.dumps(features)))
+        self.conn.commit()
+
+    def decisions(self, kind: str | None = None, limit: int = 2000) -> list[sqlite3.Row]:
+        q, args = "SELECT * FROM decisions", []
+        if kind:
+            q += " WHERE kind=?"
+            args.append(kind)
+        return self.conn.execute(q + " ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
 
     def delete_clip_row(self, cid: int) -> None:
         self.conn.execute("DELETE FROM clips WHERE id=?", (cid,))

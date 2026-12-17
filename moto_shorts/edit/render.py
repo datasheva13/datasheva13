@@ -73,8 +73,8 @@ class RenderSettings:
 def _music_inputs(music: Path | None, duration: float) -> tuple[list[str], str | None]:
     if not music:
         return [], None
-    info = ff.probe(music)
-    offset = random.uniform(0, max(info.duration - duration - 1, 0)) if info.duration > duration + 2 else 0
+    mdur = ff.duration(music)
+    offset = random.uniform(0, max(mdur - duration - 1, 0)) if mdur > duration + 2 else 0
     return ["-ss", f"{offset:.2f}", "-t", f"{duration + 0.5:.2f}", "-i", str(music)], str(music)
 
 

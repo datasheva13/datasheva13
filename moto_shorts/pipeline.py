@@ -23,6 +23,8 @@ from .config import Config
 from .db import DB, now
 from .edit.grade import Grade
 from .edit.loopcut import best_loop_pair
+from .edit import timeline as tl
+from .edit.adjust import apply_adjustments
 from .edit.looks import auto_look, load_look
 from .edit.render import (RenderSettings, Segment, apply_cuts, normalization_for, render_instagram_rotated,
                           render_long, render_original, render_preview, render_short, render_social)
@@ -222,6 +224,7 @@ class Pipeline:
                     log(f"loop smoothing skipped: {e}")
             cid = self.db.add_clip("short", c.source_id, start, end - start, c.score, c.embedding)
             self.db.update_clip(cid, loop_split=c.split)
+            self.get_edl(cid)                       # creates the editable clip list
             ids.append(cid)
             log(f"picked short: source {c.source_id} {start:.1f}-{end:.1f}s, opens at {c.split or start:.1f}s "
                 f"(score {c.score:.2f})")
@@ -266,12 +269,16 @@ class Pipeline:
                             thumb_word=caps.thumbnail_words[0], captions_note=caps.note or None)
 
     # ------------------------------------------------------------------ render
-    def _music(self, enabled: bool) -> Path | None:
+    def music_tracks(self) -> list[Path]:
+        d = self.cfg.path("style", "music_dir")
+        return sorted(p for p in d.glob("*") if p.suffix.lower() in (".mp3", ".wav", ".flac", ".m4a")) if d.exists() else []
+
+    def _music(self, enabled: bool, track: str | None = None) -> Path | None:
         if not enabled:
             return None
-        d = self.cfg.path("style", "music_dir")
-        tracks = [p for p in d.glob("*") if p.suffix.lower() in (".mp3", ".wav", ".flac", ".m4a")] if d.exists() else []
-        return random.choice(tracks) if tracks else None
+        tracks = self.music_tracks()
+        chosen = [p for p in tracks if p.name == track]
+        return chosen[0] if chosen else (random.choice(tracks) if tracks else None)
 
     def _loop_split(self, source_id: int, start: float, dur: float, stored: float | None = None) -> float:
         """The opening of the short. Uses the stored split (the best moment) when it's still
@@ -325,72 +332,221 @@ class Pipeline:
         self.db.update_clip(clip_id, look_auto=la)
 
     # ------------------------------------------------------------------ render
-    def render_short_clip(self, clip_id: int) -> None:
+    # ------------------------------------------------------------------ edit lists
+    def _build_edl_legacy(self, clip) -> dict:
+        """Edit list for videos made before edit lists existed (and the base for new ones)."""
+        if clip["kind"] == "short":
+            start, end = float(clip["start"]), float(clip["start"] + clip["duration"])
+            if clip["loop"]:
+                split = self._loop_split(clip["source_id"], start, end - start, clip["loop_split"])
+                xf = float(self.cfg["style"].get("loop_crossfade", 0.25))
+                clips = [tl.make_clip(clip["source_id"], split, end),
+                         tl.make_clip(clip["source_id"], start, split,
+                                      transition={"type": "dissolve" if xf > 0 else "cut", "dur": xf or 0.25})]
+                edl = tl.make_edl("vertical", clips, loop=True)
+            else:
+                edl = tl.make_edl("vertical", [tl.make_clip(clip["source_id"], start, end)])
+        else:
+            segs = json.loads(clip["segments"] or "[]")
+            upload = (clip["origin"] or "").startswith("upload")
+            layout = "original" if clip["origin"] == "upload_original" else "horizontal"
+            clips, part = [], 0
+            for s in segs:
+                if s.get("teaser"):
+                    title = "Teaser"
+                else:
+                    part += 1
+                    title = "" if upload else f"Part {part}"
+                clips.append(tl.make_clip(s["source_id"], s["start"], s["start"] + s["duration"], title=title,
+                                          fade_in=0.08, fade_out=0.08, framing={"push_in": not upload}))
+            edl = tl.make_edl(layout, clips, fades={"in": 0.0 if upload else 1.0, "out": 0.0 if upload else 1.5})
+        edl["look"] = clip["look"] or clip["look_auto"]
+        edl["strength"] = clip["grade_strength"] if clip["grade_strength"] is not None else 1.0
+        edl["music"]["enabled"] = bool(clip["music"])
+        edl["hook"]["text"] = clip["hook"] or ""
+        edl["hook"]["show"] = clip["kind"] == "short" and bool(self.cfg["captions"].get("show_hook_on_video", True))
+        for a, b in json.loads(clip["cuts"] or "[]"):               # old editor cuts -> clip edits
+            edl = tl.remove_range(edl, float(a), float(b))
+        return edl
+
+    def get_edl(self, clip_id: int) -> dict:
         clip = self.db.clip(clip_id)
-        out_dir = self.cfg.sub("output") / f"short_{clip_id}"
+        if clip["edl"]:
+            return json.loads(clip["edl"])
+        edl = self._build_edl_legacy(clip)
+        self.db.update_clip(clip_id, edl=json.dumps(edl))
+        return edl
+
+    def save_edl(self, clip_id: int, edl: dict, record: bool = True) -> None:
+        """Store a new version; the previous one goes on the undo stack."""
+        clip = self.db.clip(clip_id)
+        if record and clip["edl"]:
+            hist = json.loads(clip["edl_history"] or "[]")
+            hist.append(json.loads(clip["edl"]))
+            self.db.update_clip(clip_id, edl_history=json.dumps(hist[-50:]), edl_redo="[]")
+        self.db.update_clip(clip_id, edl=json.dumps(edl), duration=round(tl.total_duration(edl), 2))
+
+    def undo(self, clip_id: int) -> dict | None:
+        clip = self.db.clip(clip_id)
+        hist = json.loads(clip["edl_history"] or "[]")
+        if not hist:
+            return None
+        redo = json.loads(clip["edl_redo"] or "[]") + [json.loads(clip["edl"])]
+        prev = hist.pop()
+        self.db.update_clip(clip_id, edl=json.dumps(prev), edl_history=json.dumps(hist), edl_redo=json.dumps(redo[-50:]))
+        return prev
+
+    def redo(self, clip_id: int) -> dict | None:
+        clip = self.db.clip(clip_id)
+        redo = json.loads(clip["edl_redo"] or "[]")
+        if not redo:
+            return None
+        hist = json.loads(clip["edl_history"] or "[]") + [json.loads(clip["edl"])]
+        nxt = redo.pop()
+        self.db.update_clip(clip_id, edl=json.dumps(nxt), edl_history=json.dumps(hist[-50:]), edl_redo=json.dumps(redo))
+        return nxt
+
+    def revert_to_original(self, clip_id: int) -> dict:
+        clip = self.db.clip(clip_id)
+        hist = json.loads(clip["edl_history"] or "[]")
+        if not hist:
+            return self.get_edl(clip_id)
+        self.save_edl(clip_id, hist[0])
+        return hist[0]
+
+    def clip_grade(self, edl: dict, c: dict) -> Grade:
+        """Grade for one clip: its own look/adjustments, else the video's."""
+        look = c.get("look") or edl.get("look") or "moody"
+        strength = c.get("strength") if c.get("strength") is not None else edl.get("strength", 1.0)
+        g = load_look(look, self.cfg).with_strength(float(strength if strength is not None else 1.0))
+        adj = {**(edl.get("adjust") or {}), **(c.get("adjust") or {})}
+        return apply_adjustments(g, adj) if adj else g
+
+    def log_decision(self, kind: str, clip_id: int | None, **data) -> None:
+        """Remember what you chose (for 'learns from your choices')."""
+        try:
+            feats = self.clip_features(clip_id) if clip_id else {}
+        except Exception:
+            feats = {}
+        self.db.add_decision(kind, clip_id, data, feats)
+
+    def clip_features(self, clip_id: int) -> dict:
+        """What the footage of a video is like (used to learn your preferences)."""
+        clip = self.db.clip(clip_id)
+        edl = json.loads(clip["edl"]) if clip["edl"] else None
+        c0 = edl["clips"][0] if edl else None
+        sid = c0["source_id"] if c0 else clip["source_id"]
+        if not sid:
+            return {}
+        t_in, t_out = (c0["in"], c0["out"]) if c0 else (clip["start"], clip["start"] + clip["duration"])
+        st = self._stats_for(sid, t_in, t_out - t_in)
+        src = self.ensure_local(sid)
+        from .edit.render import sample_frames
+        frames = sample_frames(src, [t_in + (t_out - t_in) * f for f in (0.25, 0.5, 0.75)])
+        if frames:
+            px = np.concatenate([f.reshape(-1, 3) for f in frames])
+            mx, mn = px.max(axis=1), px.min(axis=1)
+            st["saturation"] = round(float(np.mean(np.where(mx > 1e-3, (mx - mn) / np.maximum(mx, 1e-3), 0))), 3)
+            st["brightness"] = round(float((px @ np.array([0.2126, 0.7152, 0.0722])).mean()), 3)
+            st["warmth"] = round(float((px[:, 0] - px[:, 2]).mean()), 3)
+        st["kind"] = clip["kind"]
+        st["duration"] = round(float(clip["duration"] or 0), 1)
+        return st
+
+    # ------------------------------------------------------------------ render (one path for everything)
+    def render_clip(self, clip_id: int, preview: bool = False) -> Path | None:
+        """Render a video from its edit list. preview=True: fast 540p check, nothing else changes."""
+        clip = self.db.clip(clip_id)
+        out_dir = self.cfg.sub("output") / f"{clip['kind']}_{clip_id}"
         out_dir.mkdir(parents=True, exist_ok=True)
         try:
-            src = self.ensure_local(clip["source_id"])
             self._ensure_auto_look(clip_id)
             clip = self.db.clip(clip_id)
-            grade = self.grade_for(clip)
-            start, dur = clip["start"], clip["duration"]
-
-            frames = grab_graded_frames(src, [start + dur * f for f in (0.15, 0.4, 0.65, 0.9)],
-                                        out_dir / "frames", grade)
-            if not clip["captions"]:
-                self._save_captions(clip_id, self.captions_for(frames, self._stats_for(clip["source_id"], start, dur),
-                                                               "short"))
-                clip = self.db.clip(clip_id)
-
-            hook_file = None
-            if self.cfg["captions"].get("show_hook_on_video") and clip["hook"]:
-                hook_file = out_dir / "hook.txt"
-                hook_file.write_text(clip["hook"], encoding="utf-8")
-            font = find_font(self.cfg.path("thumbnails", "font"))
-
+            edl = self.get_edl(clip_id)
+            if not edl.get("look"):
+                edl["look"] = clip["look"] or clip["look_auto"] or "moody"
             settings = RenderSettings.from_config(self.cfg)
-            norm = normalization_for(src, start, dur, grade)
-            split = self._loop_split(clip["source_id"], start, dur, clip["loop_split"]) if clip["loop"] else None
-            log(f"rendering short {clip_id} ({clip['look'] or clip['look_auto']} look, {settings.encoder}) ...")
-            music = self._music(bool(clip["music"]))
-            base = render_short(src, start, dur, out_dir / "youtube_short_4k.mp4", settings, grade, norm,
-                                hook_file, font, music, loop_split=split)
-            base_prev = render_preview(base, out_dir / "edit_preview.mp4")
-            thumbs = self._thumbs(frames, clip["thumb_word"] or "RIDE", out_dir, frame_index=1)
-            self.db.update_clip(clip_id, base_path=str(base), base_preview_path=str(base_prev),
-                                thumb_options=[str(f) for f in frames], thumb_path=str(thumbs))
-            self._finish(clip_id)
-        except Exception as e:
-            log(f"short {clip_id} failed: {e}")
-            self.db.update_clip(clip_id, status="failed", error=f"{e}\n{traceback.format_exc()[-1500:]}")
+            font = find_font(self.cfg.path("thumbnails", "font"))
+            music = self._music(bool((edl.get("music") or {}).get("enabled")), (edl.get("music") or {}).get("track"))
+            norm = lambda src, t0, d, g: normalization_for(src, t0, d, g)  # noqa: E731
+            if preview:
+                out, _ = tl.render_edl(edl, out_dir / "timeline_preview.mp4", settings, self.ensure_local,
+                                       lambda c: self.clip_grade(edl, c), norm, font, out_dir / "work", music, preview=True)
+                return out
 
-    def _finish(self, clip_id: int) -> None:
-        """Apply your cuts to the full render, then build the platform files from the result."""
-        clip = self.db.clip(clip_id)
-        settings = RenderSettings.from_config(self.cfg)
-        base = Path(clip["base_path"])
-        cuts = json.loads(clip["cuts"] or "[]")
-        master = base
-        if cuts:
-            master = apply_cuts(base, cuts, base.with_name(base.stem + "_edited.mp4"), settings)
-        fields: dict = {"master_path": str(master), "status": "rendered", "error": None}
-        if clip["kind"] == "short":
-            social = render_social(master, base.with_name("social_1080.mp4"), settings)
-            fields.update(social_path=str(social), instagram_path=str(social), preview_path=str(social))
-        else:
-            fields["preview_path"] = str(render_preview(master, base.with_name("preview.mp4")))
-        self.db.update_clip(clip_id, **fields)
+            # captions (written once, from frames of the first clips)
+            frames = []
+            for i, c in enumerate(edl["clips"][:4]):
+                g = self.clip_grade(edl, c)
+                ts = [c["in"] + (c["out"] - c["in"]) * f for f in ((0.3, 0.7) if len(edl["clips"]) < 3 else (0.5,))]
+                frames += grab_graded_frames(self.ensure_local(c["source_id"]), ts, out_dir / f"frames{i}", g)
+            frames = frames[:4]
+            if not clip["captions"]:
+                c0 = edl["clips"][0]
+                stats = (self._stats_for(c0["source_id"], c0["in"], tl.total_duration(edl)) if clip["kind"] == "short"
+                         else {"duration_min": round(tl.total_duration(edl) / 60, 1), "segments": len(edl["clips"])})
+                self._save_captions(clip_id, self.captions_for(frames, stats, clip["kind"]))
+                clip = self.db.clip(clip_id)
+            edl["hook"]["text"] = clip["hook"] or ""
+            self.save_edl(clip_id, edl, record=False)
+
+            name = {"short": "youtube_short_4k.mp4", "long": "youtube_long_4k.mp4"}[clip["kind"]]
+            if edl["layout"] == "original":
+                name = "graded_original.mp4"
+            log(f"rendering {clip['kind']} {clip_id}: {len(edl['clips'])} clip(s), {tl.total_duration(edl):.1f}s "
+                f"({edl.get('look')} look, {settings.encoder}) ...")
+            master, chapters = tl.render_edl(edl, out_dir / name, settings, self.ensure_local,
+                                             lambda c: self.clip_grade(edl, c), norm, font, out_dir / "work", music)
+            fields: dict = {"base_path": str(master), "master_path": str(master), "status": "rendered", "error": None,
+                            "thumb_options": [str(f) for f in frames], "duration": round(tl.total_duration(edl), 2)}
+            if clip["kind"] == "short":
+                social = render_social(master, out_dir / "social_1080.mp4", settings)
+                fields.update(social_path=str(social), instagram_path=str(social), preview_path=str(social),
+                              base_preview_path=str(social))
+            else:
+                prev = render_preview(master, out_dir / "preview.mp4")
+                fields.update(preview_path=str(prev), base_preview_path=str(prev))
+            if not clip["thumb_path"] or not Path(clip["thumb_path"]).exists() or not clip["thumb_options"]:
+                fields["thumb_path"] = str(self._thumbs(frames, clip["thumb_word"] or "RIDE", out_dir,
+                                                        frame_index=0 if clip["kind"] == "long" else min(1, len(frames) - 1)))
+            if chapters and len(chapters) >= 3:
+                desc = (clip["description"] or "").split("\n\n0:00")[0]
+                desc += "\n\n" + "\n".join(f"{int(t // 60)}:{int(t % 60):02d} {name}" for t, name in chapters)
+                fields["description"] = desc
+            self.db.update_clip(clip_id, **fields)
+            return master
+        except Exception as e:
+            log(f"{clip['kind']} {clip_id} failed: {e}")
+            if not preview:
+                self.db.update_clip(clip_id, status="failed", error=f"{e}\n{traceback.format_exc()[-1500:]}")
+            raise
+
+    def render_short_clip(self, clip_id: int) -> None:          # kept for callers
+        try:
+            self.render_clip(clip_id)
+        except Exception:
+            pass
+
+    render_long_clip = render_short_clip
 
     def apply_edit(self, clip_id: int, cuts: list[list[float]]) -> None:
-        """Save cuts (seconds on the full render) and rebuild the files - no full re-render needed."""
-        self.db.update_clip(clip_id, cuts=json.dumps(cuts))
-        try:
-            log(f"applying {len(cuts)} cut(s) to {clip_id} ...")
-            self._finish(clip_id)
-        except Exception as e:
-            log(f"edit {clip_id} failed: {e}")
-            self.db.update_clip(clip_id, error=f"Edit failed: {e}")
+        """Old-style 'remove these ranges' edits, applied to the edit list."""
+        edl = self.get_edl(clip_id)
+        for a, b in sorted(cuts, reverse=True):
+            edl = tl.remove_range(edl, float(a), float(b))
+        self.save_edl(clip_id, edl)
+        self.render_short_clip(clip_id)
+
+    def trim(self, clip_id: int, start_delta: float, end_delta: float) -> None:
+        """Quick trim: move the earliest source start / latest source end of the video."""
+        edl = self.get_edl(clip_id)
+        clips = edl["clips"]
+        first = min(clips, key=lambda c: c["in"])
+        last = max(clips, key=lambda c: c["out"])
+        dur = self.db.source(first["source_id"])["duration"]
+        edl = tl.trim_clip(edl, first["id"], t_in=first["in"] + start_delta, source_duration=dur)
+        edl = tl.trim_clip(edl, last["id"], t_out=last["out"] + end_delta, source_duration=dur)
+        self.save_edl(clip_id, edl)
 
     def _thumbs(self, frames: list[Path], word: str, out_dir: Path, frame_index: int = 1) -> Path:
         t = self.cfg["thumbnails"]
@@ -406,17 +562,6 @@ class Pipeline:
         p = self._thumbs(frames, word, Path(clip["base_path"] or clip["master_path"]).parent, frame_index=frame_index)
         self.db.update_clip(clip_id, thumb_word=word, thumb_path=str(p))
 
-    def trim(self, clip_id: int, start_delta: float, end_delta: float) -> None:
-        """Move the start/end (seconds, + = later). Stays inside the source file, min 5 s.
-        Cuts made in the editor refer to the old timing, so they are cleared."""
-        clip = self.db.clip(clip_id)
-        src = self.db.source(clip["source_id"])
-        start = max(0.0, clip["start"] + start_delta)
-        end = min(float(src["duration"] or 1e9), clip["start"] + clip["duration"] + end_delta)
-        if end - start < 5:
-            end = start + 5
-        self.db.update_clip(clip_id, start=round(start, 2), duration=round(end - start, 2), cuts=None)
-
     # ------------------------------------------------------------------ your own uploads
     def add_upload(self, path: Path, kind: str) -> int:
         """kind 'short': blur layout + grade + all 3 platform exports (your cut kept as-is).
@@ -429,12 +574,12 @@ class Pipeline:
         if kind == "short":
             cid = self.db.add_clip("short", sid, 0.0, info.duration, 0.0, None)
             self.db.update_clip(cid, origin="upload", loop=0)
-            self.render_short_clip(cid)
         else:
             cid = self.db.add_clip("long", None, 0.0, info.duration, 0.0, None,
                                    [{"source_id": sid, "start": 0.0, "duration": info.duration}])
             self.db.update_clip(cid, origin="upload_original" if kind == "original" else "upload")
-            self.render_long_clip(cid)
+        self.get_edl(cid)
+        self.render_short_clip(cid)
         return cid
 
     # ------------------------------------------------------------------ long video (manual)
@@ -546,6 +691,7 @@ class Pipeline:
         clip_id = self.db.add_clip("long", None, 0, sum(s["duration"] for s in segs),
                                    float(np.mean([c.score for c in picks])), None, segs)
         log(f"long video for {group['day']} ({group['where']}): {len(picks)} segments + teaser")
+        self.get_edl(clip_id)
         self.render_long_clip(clip_id)
         return clip_id
 
@@ -554,59 +700,6 @@ class Pipeline:
         if not force and not self.cfg["longform"].get("auto", False):
             return None
         return self.build_long(day_key)
-
-    def render_long_clip(self, clip_id: int) -> None:
-        clip = self.db.clip(clip_id)
-        out_dir = self.cfg.sub("output") / f"long_{clip_id}"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        upload = (clip["origin"] or "").startswith("upload")
-        try:
-            self._ensure_auto_look(clip_id)
-            clip = self.db.clip(clip_id)
-            grade = self.grade_for(clip)
-            segs = []
-            part = 0
-            for s in json.loads(clip["segments"]):
-                src = self.ensure_local(s["source_id"])
-                if s.get("teaser"):
-                    title = "Teaser"
-                else:
-                    part += 1
-                    title = f"Part {part}"
-                segs.append(Segment(src, s["start"], s["duration"],
-                                    normalization_for(src, s["start"], s["duration"], grade), title=title))
-            if upload:
-                s0 = segs[0]
-                frames = grab_graded_frames(s0.src, [s0.start + s0.duration * f for f in (0.2, 0.4, 0.6, 0.8)],
-                                            out_dir / "frames", grade)
-            else:
-                frames = []
-                for i, s in enumerate(sorted(segs, key=lambda s: -s.duration)[:4]):
-                    frames += grab_graded_frames(s.src, [s.start + s.duration * 0.5], out_dir / f"frames{i}", grade)
-            if not clip["captions"]:
-                self._save_captions(clip_id, self.captions_for(frames, {"duration_min": round(clip["duration"] / 60, 1),
-                                                                        "segments": len(segs)}, "long"))
-                clip = self.db.clip(clip_id)
-            settings = RenderSettings.from_config(self.cfg)
-            log(f"rendering long video {clip_id} ({len(segs)} segments, {clip['duration'] / 60:.1f} min) ...")
-            if clip["origin"] == "upload_original":
-                base = render_original(segs[0].src, out_dir / "graded_original.mp4", settings, grade, segs[0].norm)
-                chapters = []
-            else:
-                base, chapters = render_long(segs, out_dir / "youtube_long_4k.mp4", settings, grade, fades=not upload)
-            base_prev = render_preview(base, out_dir / "edit_preview.mp4")
-            thumb = self._thumbs(frames, clip["thumb_word"] or "RIDE", out_dir, frame_index=0)
-            (out_dir / "chapters.json").write_text(json.dumps(chapters), encoding="utf-8")
-            desc = clip["description"] or ""
-            if not upload and len(chapters) >= 3 and "0:00" not in desc:   # YouTube chapters: first must be 0:00
-                desc += "\n\n" + "\n".join(f"{int(t // 60)}:{int(t % 60):02d} {name}" for t, name in chapters)
-                self.db.update_clip(clip_id, description=desc)
-            self.db.update_clip(clip_id, base_path=str(base), base_preview_path=str(base_prev),
-                                thumb_path=str(thumb), thumb_options=[str(f) for f in frames])
-            self._finish(clip_id)
-        except Exception as e:
-            log(f"long video {clip_id} failed: {e}")
-            self.db.update_clip(clip_id, status="failed", error=f"{e}\n{traceback.format_exc()[-1500:]}")
 
     # ------------------------------------------------------------------ approve / reject
     def approve(self, clip_id: int) -> dict:
@@ -634,6 +727,7 @@ class Pipeline:
             result["handoff"] = str(folder)
             self.db.update_clip(clip_id, handoff_path=str(folder))
         self.db.update_clip(clip_id, status="posted", posted_at=now())
+        self.log_decision("approve", clip_id)
         return result
 
     def _delete_files(self, clip) -> None:
@@ -654,6 +748,7 @@ class Pipeline:
 
     def reject(self, clip_id: int) -> None:
         """Gone immediately (files deleted); the moment is never suggested again."""
+        self.log_decision("reject", clip_id)
         clip = self.db.clip(clip_id)
         self._delete_files(clip)
         self.db.update_clip(clip_id, status="rejected", master_path=None, social_path=None, instagram_path=None,

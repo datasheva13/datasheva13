@@ -33,6 +33,7 @@ class Grade:
     normalize_white_balance: bool = True
     target_luma: float = 0.43
     max_exposure_ev: float = 0.6
+    exposure_ev: float = 0.0         # manual exposure (fine-tune slider), on top of auto-normalization
     bike_clarity: float = 0.6        # lift + crisp detail in the bottom of the frame (chin-mount bike view)
     name: str = "channel_look"
 
@@ -127,8 +128,9 @@ def filter_chain(grade: Grade, norm: ClipNormalization | None = None, width: int
     r, g, b = norm.gains_rgb
     if any(abs(x - 1.0) > 0.003 for x in (r, g, b)):
         f.append(f"colorchannelmixer=rr={r:.4f}:gg={g:.4f}:bb={b:.4f}")
-    if abs(norm.exposure_ev) > 0.01:
-        f.append(f"exposure=exposure={norm.exposure_ev:.3f}")
+    ev = norm.exposure_ev + float(getattr(grade, "exposure_ev", 0.0) or 0.0)
+    if abs(ev) > 0.01:
+        f.append(f"exposure=exposure={ev:.3f}")
 
     # 2. Flat -> 709 base
     f.append(f"eq=contrast={_lerp(1, grade.base_contrast, s):.4f}:saturation={_lerp(1, grade.base_saturation, s):.4f}")

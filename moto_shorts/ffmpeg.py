@@ -124,3 +124,13 @@ def extract_frame(src: str | Path, t: float, dst: str | Path, vf: str | None = N
         args += ["-vf", vf]
     run(args + ["-q:v", "2", str(dst)])
     return Path(dst)
+
+
+def duration(path: str | Path) -> float:
+    """Duration of any media file (also audio-only, e.g. music tracks)."""
+    out = subprocess.run([FFPROBE, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                         capture_output=True, text=True)
+    try:
+        return float(out.stdout.strip())
+    except ValueError:
+        return 0.0
